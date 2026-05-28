@@ -922,9 +922,56 @@ Checkpoint writing is slow on the current filesystem. The 3-step save smoke took
 
 Conclusion: PP+ZeRO-1 full-model SFT now supports both fast short training and resumable checkpointing.
 
+## PP checkpoint export to Hugging Face format
+
+Exporter:
+
+```text
+scripts/export_pp_qwen2_to_hf.py
+```
+
+Mapping:
+
+```text
+PP layer_00 -> model.embed_tokens
+PP layer_01..28 -> model.layers.0..27
+PP layer_29 -> model.norm + lm_head
+```
+
+Smoke export command:
+
+```bash
+conda run -n slm-coder-qwen3 python scripts/export_pp_qwen2_to_hf.py \
+  --base-model checkpoints/Qwen2.5-Coder-7B \
+  --pp-checkpoint outputs/qwen_7b_full_pp_zero1_ckpt_smoke/step3_final \
+  --output-dir outputs/qwen_7b_full_pp_zero1_ckpt_smoke_hf \
+  --overwrite
+```
+
+Result:
+
+```text
+wrote model-00001-of-00004.safetensors: 104 tensors
+wrote model-00002-of-00004.safetensors: 122 tensors
+wrote model-00003-of-00004.safetensors: 112 tensors
+wrote model-00004-of-00004.safetensors: 1 tensors
+exported Hugging Face checkpoint to outputs/qwen_7b_full_pp_zero1_ckpt_smoke_hf
+```
+
+Load/generation smoke:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 conda run -n slm-coder-qwen3 python training/generate_with_lora.py \
+  --model outputs/qwen_7b_full_pp_zero1_ckpt_smoke_hf \
+  --max-new-tokens 96
+```
+
+The exported checkpoint loads through `AutoModelForCausalLM.from_pretrained` and generates. The 3-step smoke checkpoint already shows the known artifact risk: on the binary-search prompt it answers correctly first, then drifts into `<|file_sep|>` and unrelated source-file continuation. This should be treated as a data/training-quality issue, not an export failure.
+
 ## Immediate next steps
 
 1. Run a longer PP+ZeRO-1 full-model training job with sparse checkpointing.
-2. Add/export a merged Hugging Face checkpoint path for generation after training.
+2. Export the trained checkpoint to Hugging Face format.
 3. Generate base vs trained checkpoint comparisons on small eval prompts.
-4. In parallel, design Talker-v0 data from observed repetition/format failures.
+4. Investigate and filter/penalize `<|file_sep|>` / unrelated source continuation artifacts before scaling too far.
+5. In parallel, design Talker-v0 data from observed repetition/format failures.
