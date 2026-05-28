@@ -1,0 +1,94 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Raw and processed datasets
+data/raw/**
+data/processed/**
+data/eval/**
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/eval/.gitkeep
+
+# Model weights and checkpoints
+checkpoints/**
+outputs/**
+runs/**
+models/**/*.bin
+models/**/*.safetensors
+models/**/*.pt
+models/**/*.pth
+models/**/*.ckpt
+models/**/pytorch_model*.bin
+models/**/model*.safetensors
+models/**/adapter_model*.safetensors
+!models/.gitkeep
+!models/thinker_talker/.gitkeep
+
+# Hugging Face / training caches
+.cache/
+hf_cache/
+huggingface_cache/
+wandb/
+mlruns/
+
+# Logs and generated reports
+logs/**
+*.log
+*.out
+*.err
+
+# Large experiment artifacts
+*.parquet
+*.arrow
+*.jsonl
+*.jsonl.gz
+*.tar
+*.tar.gz
+*.zip
+*.zst
+*.npy
+*.npz
+
+# Keep source/config files trackable
+!training/**/*.yaml
+!training/**/*.yml
+!training/**/*.json
+!training/**/*.toml
+!scripts/**/*.py
+!eval/**/*.py
+!gateway/**/*.py
+!notes/**/*.md

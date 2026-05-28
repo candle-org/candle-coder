@@ -1,0 +1,8 @@
+{
+  "fsdp_transformer_layer_cls_to_wrap": ["Qwen2DecoderLayer"],
+  "fsdp_backward_prefetch": "backward_pre",
+  "fsdp_forward_prefetch": false,
+  "fsdp_offload_params": false,
+  "fsdp_use_orig_params": true,
+  "activation_checkpointing": false
+}

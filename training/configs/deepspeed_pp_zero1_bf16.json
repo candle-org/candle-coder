@@ -1,0 +1,27 @@
+{
+  "bf16": { "enabled": true },
+  "fp16": { "enabled": false },
+  "zero_optimization": {
+    "stage": 1,
+    "overlap_comm": true,
+    "contiguous_gradients": true,
+    "reduce_bucket_size": 500000000
+  },
+  "optimizer": {
+    "type": "AdamW",
+    "params": {
+      "lr": 5e-6,
+      "betas": [0.9, 0.95],
+      "eps": 1e-8,
+      "weight_decay": 0.1
+    }
+  },
+  "gradient_accumulation_steps": 1,
+  "train_micro_batch_size_per_gpu": 1,
+  "gradient_clipping": 1.0,
+  "steps_per_print": 1,
+  "wall_clock_breakdown": false,
+  "pipeline": {
+    "activation_checkpoint_interval": 0
+  }
+}

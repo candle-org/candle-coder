@@ -1,0 +1,17 @@
+datasets:
+  - id: Jackrong/Claude-opus-4.6-TraceInversion-9000x
+    source: opus46_trace_inversion_9000x
+    url: https://huggingface.co/datasets/Jackrong/Claude-opus-4.6-TraceInversion-9000x
+    mirror_url: https://hf-mirror.com/datasets/Jackrong/Claude-opus-4.6-TraceInversion-9000x
+  - id: Jackrong/Claude-opus-4.7-TraceInversion-5000x
+    source: opus47_trace_inversion_5000x
+    url: https://huggingface.co/datasets/Jackrong/Claude-opus-4.7-TraceInversion-5000x
+    mirror_url: https://hf-mirror.com/datasets/Jackrong/Claude-opus-4.7-TraceInversion-5000x
+  - id: angrygiraffe/claude-opus-4.6-4.7-reasoning-8.7k
+    source: opus46_47_reasoning_8_7k
+    url: https://huggingface.co/datasets/angrygiraffe/claude-opus-4.6-4.7-reasoning-8.7k
+    mirror_url: https://hf-mirror.com/datasets/angrygiraffe/claude-opus-4.6-4.7-reasoning-8.7k
+  - id: Roman1111111/claude-opus-4.6-10000x
+    source: opus46_10000x
+    url: https://huggingface.co/datasets/Roman1111111/claude-opus-4.6-10000x
+    mirror_url: https://hf-mirror.com/datasets/Roman1111111/claude-opus-4.6-10000x
