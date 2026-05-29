@@ -968,10 +968,117 @@ CUDA_VISIBLE_DEVICES=0 conda run -n slm-coder-qwen3 python training/generate_wit
 
 The exported checkpoint loads through `AutoModelForCausalLM.from_pretrained` and generates. The 3-step smoke checkpoint already shows the known artifact risk: on the binary-search prompt it answers correctly first, then drifts into `<|file_sep|>` and unrelated source-file continuation. This should be treated as a data/training-quality issue, not an export failure.
 
+## 1000-step PP+ZeRO-1 run and step500 recovery
+
+A 1000-step PP+ZeRO-1 run was started with:
+
+```text
+MAX_STEPS=1000
+SAVE_STEPS=500
+SAVE_FINAL=1
+OUTPUT_DIR=outputs/qwen_7b_full_pp_zero1_8gpu_4096_train1000
+```
+
+It reached `step500` and saved a checkpoint, then continued to `step921` before failing on rank 7 during a DeepSpeed ZeRO-1 optimizer step:
+
+```text
+logged_steps: 921
+latest_step: 921
+latest_loss: 0.3750
+latest_step_time: 1.35s
+loss_first10_mean: 0.9230
+loss_last10_mean: 0.2992
+
+error: torch.OutOfMemoryError
+location: deepspeed/runtime/zero/stage_1_and_2.py optimizer step
+rank: 7
+attempted allocation: 3.77 GiB
+```
+
+The usable checkpoint is:
+
+```text
+outputs/qwen_7b_full_pp_zero1_8gpu_4096_train1000/step500
+```
+
+Exported step500 to Hugging Face format:
+
+```bash
+conda run -n slm-coder-qwen3 python scripts/export_pp_qwen2_to_hf.py \
+  --base-model checkpoints/Qwen2.5-Coder-7B \
+  --pp-checkpoint outputs/qwen_7b_full_pp_zero1_8gpu_4096_train1000/step500 \
+  --output-dir outputs/qwen_7b_full_pp_zero1_8gpu_4096_train1000_step500_hf \
+  --overwrite
+```
+
+Generation comparison files:
+
+```text
+notes/qwen_7b_base_generation_compare.md
+notes/qwen_7b_pp_step500_generation_compare.md
+notes/qwen_7b_pp_step500_generation_long.md
+```
+
+Observations:
+
+- Base 7B answers normally but can drift into `<|file_sep|>` and unrelated source continuation after answering, so that artifact is partly inherited from the base coder distribution.
+- Step500 clearly learned the `<think>...</think>` style.
+- With 160 new tokens, step500 often spends the whole budget inside `<think>` and does not reach the final answer.
+- With 384 new tokens, step500 closes `<think>` and gives useful final answers, but shows repetition and role-continuation artifacts such as starting another `assistant <think>` block after the answer.
+
+Current conclusion: step500 is useful enough to continue/evaluate, but the data/training mix over-encourages verbose thinking. Future runs should include generation checks for think length, answer boundary, repetition, `<|file_sep|>`, and role-continuation artifacts.
+
+## Step500 -> step800 resume result
+
+Resumed from the saved step500 checkpoint to global step800:
+
+```text
+RESUME_FROM=outputs/qwen_7b_full_pp_zero1_8gpu_4096_train1000
+RESUME_TAG=step500
+MAX_STEPS=300
+SAVE_STEPS=0
+SAVE_FINAL=1
+OUTPUT_DIR=outputs/qwen_7b_full_pp_zero1_8gpu_4096_resume_step500_to800
+```
+
+Result:
+
+```text
+checkpoint: outputs/qwen_7b_full_pp_zero1_8gpu_4096_resume_step500_to800/step800_final
+script steps: 300
+global steps: 501-800
+train_runtime: 625.5s
+train_steps_per_second: 0.4796
+step time including load/final-save: ~2.1s
+latest_loss: 0.1113
+loss_first10_mean: 0.2155
+loss_last10_mean: 0.1461
+```
+
+Exported step800 final to Hugging Face format:
+
+```bash
+conda run -n slm-coder-qwen3 python scripts/export_pp_qwen2_to_hf.py   --base-model checkpoints/Qwen2.5-Coder-7B   --pp-checkpoint outputs/qwen_7b_full_pp_zero1_8gpu_4096_resume_step500_to800/step800_final   --output-dir outputs/qwen_7b_full_pp_zero1_8gpu_4096_step800_hf   --overwrite
+```
+
+Generation comparison file:
+
+```text
+notes/qwen_7b_pp_step800_generation_long.md
+```
+
+Step800 observations:
+
+- Compared with step500, the `<think>` section is shorter and more natural.
+- It closes `</think>` and gives useful final answers for both smoke prompts.
+- It still continues after the final answer with a new `assistant <think>` block, so role-continuation / over-generation remains unresolved.
+- No `<|file_sep|>` artifact appeared in the sampled step800 outputs, but the sample size is too small to conclude it is fixed.
+- The very low train loss and repeated assistant continuation suggest we should stop scaling this exact data mix and work on formatting/boundary controls before longer runs.
+
 ## Immediate next steps
 
-1. Run a longer PP+ZeRO-1 full-model training job with sparse checkpointing.
-2. Export the trained checkpoint to Hugging Face format.
-3. Generate base vs trained checkpoint comparisons on small eval prompts.
-4. Investigate and filter/penalize `<|file_sep|>` / unrelated source continuation artifacts before scaling too far.
+1. Add generation stop controls / prompt formatting so inference stops after the first assistant answer instead of continuing into a new assistant turn.
+2. Build a small eval harness with artifact detectors for `<|file_sep|>`, repeated `assistant`, unclosed `<think>`, repeated answer text, and answer-after-think latency.
+3. Inspect training examples that contain multi-turn assistant continuations or file-separator artifacts and filter/rebalance them.
+4. Only after format quality improves, run a longer PP+ZeRO-1 training job or an 8k context variant.
 5. In parallel, design Talker-v0 data from observed repetition/format failures.
