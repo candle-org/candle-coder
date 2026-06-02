@@ -1,0 +1,52 @@
+{
+  "cases": 2,
+  "success": 2,
+  "by_task_set": {
+    "needle": {
+      "cases": 1,
+      "success": 1
+    },
+    "repo_context": {
+      "cases": 1,
+      "success": 1
+    }
+  },
+  "artifact_failures": {
+    "mismatched_think": 2
+  },
+  "prompt_tokens": {
+    "min": 64459,
+    "p50": 64459,
+    "p90": 64462,
+    "max": 64462
+  },
+  "generated_tokens": {
+    "min": 144,
+    "p50": 144,
+    "p90": 256,
+    "max": 256
+  },
+  "seconds": {
+    "min": 77.268,
+    "p50": 77.268,
+    "p90": 112.508,
+    "max": 112.508
+  },
+  "think_tokenish": {
+    "min": 0,
+    "p50": 0,
+    "p90": 0,
+    "max": 0
+  },
+  "answer_tokenish": {
+    "min": 1,
+    "p50": 1,
+    "p90": 46,
+    "max": 46
+  },
+  "peak_memory_gb": {
+    "min": 0.0,
+    "p50": 0.0,
+    "max": 0.0
+  }
+}

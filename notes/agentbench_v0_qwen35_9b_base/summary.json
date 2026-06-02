@@ -1,0 +1,54 @@
+{
+  "tasks": 6,
+  "passed": 4,
+  "patch_parse_failures": 2,
+  "length_diagnostics": {
+    "hit_max_new_tokens": 3
+  },
+  "artifact_failures": {
+    "mismatched_think": 3,
+    "repeated_answer_sentence": 2
+  },
+  "by_family": {
+    "debug_fix": {
+      "tasks": 2,
+      "passed": 1
+    },
+    "repo_read": {
+      "tasks": 1,
+      "passed": 1
+    },
+    "single_file_edit": {
+      "tasks": 1,
+      "passed": 0
+    },
+    "test_repair": {
+      "tasks": 2,
+      "passed": 2
+    }
+  },
+  "prompt_tokens": {
+    "min": 153,
+    "p50": 263,
+    "p90": 338,
+    "max": 341
+  },
+  "generated_tokens": {
+    "min": 119,
+    "p50": 251,
+    "p90": 1024,
+    "max": 1024
+  },
+  "think_tokenish": {
+    "min": 0,
+    "p50": 0,
+    "p90": 0,
+    "max": 0
+  },
+  "answer_tokenish": {
+    "min": 32,
+    "p50": 46,
+    "p90": 616,
+    "max": 661
+  }
+}

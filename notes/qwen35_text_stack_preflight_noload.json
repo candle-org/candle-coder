@@ -1,0 +1,206 @@
+{
+  "model": "checkpoints/Qwen3.5-9B-Base",
+  "versions": {
+    "torch": "2.8.0+cu128",
+    "torch_cuda": "12.8",
+    "transformers": "5.10.0.dev0",
+    "safetensors": "0.7.0"
+  },
+  "auto_config_class": "Qwen3_5Config",
+  "tokenizer": {
+    "class": "Qwen2Tokenizer",
+    "vocab_size": 248077,
+    "eos_token_id": 248044,
+    "pad_token_id": 248044,
+    "im_end_id": 248046,
+    "has_chat_template": true
+  },
+  "top_level": {
+    "architectures": [
+      "Qwen3_5ForConditionalGeneration"
+    ],
+    "model_type": "qwen3_5",
+    "has_text_config": true,
+    "has_vision_config": true,
+    "keys": [
+      "architectures",
+      "image_token_id",
+      "model_type",
+      "text_config",
+      "tie_word_embeddings",
+      "transformers_version",
+      "video_token_id",
+      "vision_config",
+      "vision_end_token_id",
+      "vision_start_token_id"
+    ]
+  },
+  "text_config": {
+    "class": "Qwen3_5TextConfig",
+    "model_type": "qwen3_5_text",
+    "num_hidden_layers": 32,
+    "hidden_size": 4096,
+    "vocab_size": 248320,
+    "max_position_embeddings": 262144,
+    "eos_token_id": 248044,
+    "layer_types": [
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention"
+    ],
+    "layer_schedule": {
+      "present": true,
+      "length": 32,
+      "counts": {
+        "full_attention": 8,
+        "linear_attention": 24
+      },
+      "first_full_attention": 3,
+      "indices_preview": {
+        "full_attention": [
+          3,
+          7,
+          11,
+          15,
+          19,
+          23,
+          27,
+          31
+        ],
+        "linear_attention": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          6,
+          8,
+          9
+        ]
+      }
+    },
+    "rope_parameters": {
+      "mrope_interleaved": true,
+      "mrope_section": [
+        11,
+        11,
+        10
+      ],
+      "rope_type": "default",
+      "rope_theta": 10000000,
+      "partial_rotary_factor": 0.25
+    },
+    "mtp_num_hidden_layers": 1
+  },
+  "weight_map_summary": {
+    "total_tensors": 775,
+    "top_counts": {
+      "lm_head": 1,
+      "model": 759,
+      "mtp": 15
+    },
+    "prefix_counts": {
+      "lm_head.weight": 1,
+      "model.language_model": 426,
+      "model.visual": 333,
+      "mtp.fc": 1,
+      "mtp.layers": 11,
+      "mtp.norm": 1,
+      "mtp.pre_fc_norm_embedding": 1,
+      "mtp.pre_fc_norm_hidden": 1
+    },
+    "has_visual": true,
+    "has_mtp": true,
+    "has_language_model": true
+  },
+  "language_prefix_examples": [
+    "model.language_model.embed_tokens.weight",
+    "model.language_model.layers.0.input_layernorm.weight",
+    "model.language_model.layers.0.linear_attn.A_log",
+    "model.language_model.layers.0.linear_attn.conv1d.weight",
+    "model.language_model.layers.0.linear_attn.dt_bias",
+    "model.language_model.layers.0.linear_attn.in_proj_a.weight",
+    "model.language_model.layers.0.linear_attn.in_proj_b.weight",
+    "model.language_model.layers.0.linear_attn.in_proj_qkv.weight",
+    "model.language_model.layers.0.linear_attn.in_proj_z.weight",
+    "model.language_model.layers.0.linear_attn.norm.weight",
+    "model.language_model.layers.0.linear_attn.out_proj.weight",
+    "model.language_model.layers.0.mlp.down_proj.weight",
+    "model.language_model.layers.0.mlp.gate_proj.weight",
+    "model.language_model.layers.0.mlp.up_proj.weight",
+    "model.language_model.layers.0.post_attention_layernorm.weight",
+    "model.language_model.layers.1.input_layernorm.weight",
+    "model.language_model.layers.1.linear_attn.A_log",
+    "model.language_model.layers.1.linear_attn.conv1d.weight",
+    "model.language_model.layers.1.linear_attn.dt_bias",
+    "model.language_model.layers.1.linear_attn.in_proj_a.weight"
+  ],
+  "visual_prefix_examples": [
+    "model.visual.blocks.0.attn.proj.bias",
+    "model.visual.blocks.0.attn.proj.weight",
+    "model.visual.blocks.0.attn.qkv.bias",
+    "model.visual.blocks.0.attn.qkv.weight",
+    "model.visual.blocks.0.mlp.linear_fc1.bias",
+    "model.visual.blocks.0.mlp.linear_fc1.weight",
+    "model.visual.blocks.0.mlp.linear_fc2.bias",
+    "model.visual.blocks.0.mlp.linear_fc2.weight",
+    "model.visual.blocks.0.norm1.bias",
+    "model.visual.blocks.0.norm1.weight"
+  ],
+  "mtp_prefix_examples": [
+    "mtp.fc.weight",
+    "mtp.layers.0.input_layernorm.weight",
+    "mtp.layers.0.mlp.down_proj.weight",
+    "mtp.layers.0.mlp.gate_proj.weight",
+    "mtp.layers.0.mlp.up_proj.weight",
+    "mtp.layers.0.post_attention_layernorm.weight",
+    "mtp.layers.0.self_attn.k_norm.weight",
+    "mtp.layers.0.self_attn.k_proj.weight",
+    "mtp.layers.0.self_attn.o_proj.weight",
+    "mtp.layers.0.self_attn.q_norm.weight"
+  ],
+  "pp_text_topology_suggestion": {
+    "input_layer_idx": 0,
+    "decoder_layer_range": [
+      1,
+      32
+    ],
+    "output_layer_idx": 33,
+    "scope": "text-only language_model unless exporter explicitly passes through visual/MTP tensors"
+  },
+  "preflight_summary": {
+    "status": "PASS",
+    "failures": [],
+    "warnings": [],
+    "exporter_policy_required": "choose text-only config rewrite or full conditional-generation pass-through for model.visual.* and mtp.* tensors"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "cases": 1,
+  "success": 1,
+  "by_task_set": {
+    "needle": {
+      "cases": 1,
+      "success": 1
+    }
+  },
+  "artifact_failures": {
+    "unclosed_think": 1
+  },
+  "prompt_tokens": {
+    "min": 2052,
+    "p50": 2052,
+    "p90": 2052,
+    "max": 2052
+  },
+  "generated_tokens": {
+    "min": 128,
+    "p50": 128,
+    "p90": 128,
+    "max": 128
+  },
+  "seconds": {
+    "min": 22.039,
+    "p50": 22.039,
+    "p90": 22.039,
+    "max": 22.039
+  },
+  "think_tokenish": {
+    "min": 71,
+    "p50": 71,
+    "p90": 71,
+    "max": 71
+  },
+  "answer_tokenish": {
+    "min": 71,
+    "p50": 71,
+    "p90": 71,
+    "max": 71
+  },
+  "peak_memory_gb": {
+    "min": 14.577,
+    "p50": 14.577,
+    "max": 14.577
+  }
+}

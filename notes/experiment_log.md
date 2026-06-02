@@ -1075,10 +1075,1021 @@ Step800 observations:
 - No `<|file_sep|>` artifact appeared in the sampled step800 outputs, but the sample size is too small to conclude it is fixed.
 - The very low train loss and repeated assistant continuation suggest we should stop scaling this exact data mix and work on formatting/boundary controls before longer runs.
 
-## Immediate next steps
+## Generation artifact evaluation and stop-control decision
 
-1. Add generation stop controls / prompt formatting so inference stops after the first assistant answer instead of continuing into a new assistant turn.
-2. Build a small eval harness with artifact detectors for `<|file_sep|>`, repeated `assistant`, unclosed `<think>`, repeated answer text, and answer-after-think latency.
-3. Inspect training examples that contain multi-turn assistant continuations or file-separator artifacts and filter/rebalance them.
-4. Only after format quality improves, run a longer PP+ZeRO-1 training job or an 8k context variant.
-5. In parallel, design Talker-v0 data from observed repetition/format failures.
+Added artifact evaluator:
+
+```text
+scripts/eval_generation_artifacts.py
+notes/generation_artifact_eval_summary.md
+```
+
+It detects:
+
+```text
+<|file_sep|> / <|fim_prefix|>
+unclosed <think>
+multiple <think> blocks
+assistant continuation after answer
+overlong think sections
+repeated answer sentences
+```
+
+Summary on the current smoke generations:
+
+```text
+base:    1/2 outputs had <|file_sep|>; no think-format failures
+step500: 1/2 unclosed think, 1/2 multiple think, 1/2 assistant-after-answer, 1/2 overlong think
+step800: 2/2 unclosed think, 2/2 multiple think, 2/2 assistant-after-answer, 1/2 overlong think
+```
+
+Important decision: heuristic stop controls should NOT be enabled by default because they hide model boundary failures that matter for Claude Code / Codex-like integration. The generation script now defaults to raw model output. Artifact stops are opt-in only:
+
+```text
+training/generate_with_lora.py --use-artifact-stops --show-stop-reason
+```
+
+A stopped debug sample exists:
+
+```text
+notes/qwen_7b_pp_step800_generation_stopped.md
+```
+
+This is for debugging only and should not be used as a model-quality result.
+
+## Qwen SFT artifact filtering
+
+Added data artifact filter:
+
+```text
+scripts/filter_qwen_sft_artifacts.py
+```
+
+Strict clean command shape:
+
+```bash
+python scripts/filter_qwen_sft_artifacts.py   --input data/processed/qwen_sft_reasoning_train_full.jsonl   --output data/processed/qwen_sft_reasoning_train_full.artifact_clean.jsonl   --rejects data/processed/qwen_sft_reasoning_train_full.artifact_rejects.jsonl   --report notes/qwen_sft_reasoning_train_artifact_filter_report.json   --reject-multi-assistant   --reject-multi-think   --reject-role-literal
+```
+
+Train result:
+
+```text
+total: 3793
+kept: 3476
+rejected: 317
+assistant_literal: 1
+multi_assistant: 306
+multi_think: 306
+role_literal: 22
+missing_think: 953  # profiled only, not rejected
+```
+
+Eval result:
+
+```text
+total: 200
+kept: 179
+rejected: 21
+multi_assistant: 21
+multi_think: 21
+role_literal: 1
+missing_think: 45  # profiled only, not rejected
+```
+
+Clean token profile:
+
+```text
+train clean count: 3476
+mean: 615.7
+p50: 474
+p90: 1222
+p95: 1701
+p99: 2791
+max: 16279
+>2048: 106 (3.0%)
+>4096: 12 (0.3%)
+>8192: 4 (0.1%)
+
+eval clean count: 179
+mean: 608.9
+p50: 483
+p90: 1244
+p95: 1615
+p99: 2119
+max: 3429
+>2048: 5 (2.8%)
+>4096: 0
+```
+
+Key finding: the formatted SFT files do not contain `<|file_sep|>` / FIM markers. The generation boundary problem is more likely from multi-assistant / multi-think trajectories and base-model code-pretraining artifacts than from literal file-separator strings in this fine-tuning dataset.
+
+## Clean-data PP+ZeRO-1 500-step run
+
+Run:
+
+```text
+train file: data/processed/qwen_sft_reasoning_train_full.artifact_clean.jsonl
+output: outputs/qwen_7b_full_pp_zero1_8gpu_4096_clean_train500
+checkpoint: outputs/qwen_7b_full_pp_zero1_8gpu_4096_clean_train500/step500_final
+HF export: outputs/qwen_7b_full_pp_zero1_8gpu_4096_clean_train500_hf
+generation: notes/qwen_7b_pp_clean500_generation_long.md
+artifact eval: notes/generation_artifact_eval_clean500_summary.md
+```
+
+Training completed successfully:
+
+```text
+logged_steps: 500
+latest_step: 500
+latest_loss: 1.1797
+latest_step_time: 1.29s
+loss_first10_mean: 0.9226
+loss_last10_mean: 0.8069
+train_runtime: 884.8s
+train_steps_per_second: 0.5651
+```
+
+Raw generation artifact comparison:
+
+```text
+base:     1/2 file_sep, 0/2 unclosed think, 0/2 multiple think, 0/2 assistant-after-answer
+step800:  0/2 file_sep, 2/2 unclosed think, 2/2 multiple think, 2/2 assistant-after-answer
+clean500: 0/2 file_sep, 0/2 unclosed think, 0/2 multiple think, 0/2 assistant-after-answer
+```
+
+Reasoning-length metrics are kept as a profile, not a failure signal, because the target model should support long reasoning and eventually long contexts such as 256k.
+
+Interpretation:
+
+- The 2-prompt smoke result was too optimistic; larger raw eval without chat EOS still repeats assistant turns heavily.
+- The main boundary issue for integration is EOS configuration: Qwen's chat template terminates assistant turns with `<|im_end|>`, but `generation_config.json` uses `<|endoftext|>` as `eos_token_id`.
+- With `<|im_end|>` included as an EOS token, assistant continuation dropped from 17/20 to 0/20 and multiple-think dropped from 11/20 to 0/20.
+- Long `<think>` sections are expected for this project and should be tracked as capacity/behavior distribution, not counted as artifact failures. The remaining format failure in the chat-EOS eval is one unclosed `</think>` within 768 new tokens.
+
+Larger eval results on 20 clean eval prompts:
+
+```text
+without chat EOS:
+file_sep: 0/20
+unclosed_think: 11/20
+multiple_think_blocks: 11/20
+assistant_after_answer: 17/20
+repeated_answer_sentence: 10/20
+think_tokenish: min=0 p50=154 p90=224 max=426
+answer_tokenish: min=83 p50=291 p90=369 max=402
+
+with chat EOS (<|endoftext|> + <|im_end|>):
+file_sep: 0/20
+unclosed_think: 1/20
+multiple_think_blocks: 0/20
+assistant_after_answer: 0/20
+repeated_answer_sentence: 2/20
+think_tokenish: min=0 p50=154 p90=251 max=426
+answer_tokenish: min=10 p50=83 p90=250 max=402
+```
+
+Artifacts:
+
+```text
+notes/qwen_7b_pp_clean500_generation_eval20_raw.md
+notes/generation_artifact_eval_clean500_eval20_summary.md
+notes/qwen_7b_pp_clean500_generation_eval20_chat_eos.md
+notes/generation_artifact_eval_clean500_eval20_chat_eos_summary.md
+```
+
+## Full-model post-training route clarification
+
+The main training route is full-model post-training/fine-tuning, not LoRA/QLoRA. LoRA/QLoRA runs remain useful only as historical smoke tests. Current and future 7B training should use sharded full-model methods, with PP+ZeRO-1 as the current preferred path after the speed/resume/export validation. FSDP remains a useful comparison path, but DDP and LoRA are not the main route.
+
+Inference/evaluation may still use the historical script name `training/generate_with_lora.py`, but default usage loads a full Hugging Face checkpoint without an adapter. The optional `--adapter` path is legacy compatibility only.
+
+## AgentBench-v0 offline baseline
+
+Added a deterministic offline code-agent eval harness:
+
+```text
+eval/agentbench_v0/fixtures/
+eval/agentbench_v0/tasks.jsonl
+scripts/run_agentbench_v0.py
+```
+
+Scope:
+
+- local toy repo fixtures
+- prompt includes repo context and task
+- model emits answer/code patch text
+- runner scores rubric pass/fail, artifact metrics, generation-length diagnostics, and length profiles
+- no autonomous tool execution yet; this is AgentBench-v0, not a full Claude Code loop
+
+Clean500 full-model checkpoint result:
+
+```text
+model: outputs/qwen_7b_full_pp_zero1_8gpu_4096_clean_train500_hf
+tasks: 6
+passed: 6
+patch_parse_failures: 0
+length_diagnostics.hit_max_new_tokens: 2  # profile only, not failure
+artifact_failures: repeated_answer_sentence=1
+
+by_family:
+debug_fix: 2/2
+single_file_edit: 1/1
+test_repair: 2/2
+repo_read: 1/1
+
+prompt_tokens: min=165 p50=268 p90=342 max=343
+generated_tokens: min=293 p50=363 p90=1024 max=1024
+think_tokenish: min=91 p50=138 p90=164 max=198
+answer_tokenish: min=33 p50=92 p90=365 max=423
+```
+
+Interpretation:
+
+- The small clean500 checkpoint can solve the toy offline code-agent tasks when context is short and the rubric is simple.
+- Hitting `max_new_tokens=1024` is a length diagnostic only, not a failure, because long reasoning/context is a target capability. It becomes concerning only when paired with malformed structure or clear repetition.
+- The main v0 artifact issue is one repeated-answer sentence; future AgentBench iterations should make tasks harder and add stricter patch/application scoring, but v0 is sufficient as a regression harness for boundary behavior and basic code edits.
+
+## Long-context smoke: clean500 full-model checkpoint
+
+Added long-context smoke evaluator:
+
+```text
+scripts/run_long_context_smoke.py
+notes/long_context_smoke_clean500_8k_32k/
+notes/long_context_smoke_clean500_8k_32k.log
+```
+
+Scope:
+
+- full Hugging Face checkpoint inference, no adapter
+- default chat EOS (`<|endoftext|>` + `<|im_end|>`)
+- task sets: `needle`, `repo_context`
+- lengths: 8k, 16k, 32k
+- metrics: success, artifact failures, prompt/generated token lengths, runtime, CUDA peak memory, think/answer profiles
+
+Clean500 result:
+
+```text
+model: outputs/qwen_7b_full_pp_zero1_8gpu_4096_clean_train500_hf
+cases: 6
+success: 5/6
+needle: 3/3
+repo_context: 2/3
+artifact_failures: repeated_answer_sentence=4
+
+prompt_tokens: min=8195 p50=16385 p90=32785 max=32804
+generated_tokens: min=150 p50=169 p90=640 max=777
+seconds: min=23.779 p50=29.081 p90=93.959 max=117.203
+peak_memory_gb: min=15.722 p50=17.253 max=20.313
+think_tokenish: min=63 p50=68 p90=203 max=251
+answer_tokenish: min=12 p50=22 p90=150 max=205
+```
+
+Per-case summary:
+
+```text
+8k needle: success, 26.08s, peak 15.726GB
+8k repo_context: success, 92.55s, peak 15.722GB
+16k needle: success, 23.78s, peak 17.253GB
+16k repo_context: failed correctness, 93.96s, peak 17.250GB
+32k needle: success, 29.08s, peak 20.308GB
+32k repo_context: success, 117.20s, peak 20.313GB
+```
+
+Interpretation:
+
+- Retrieval is healthy up to the current 32k config limit on this synthetic needle task.
+- Repo-context reasoning is less stable: the 16k repo case chose the wrong tax/discount order, while 8k and 32k produced the expected expression.
+- Boundary behavior is stable: no file separator leakage, no assistant continuation, no multiple-think blocks, and no unclosed think in the formal 8k/16k/32k run.
+- The main visible artifact is repeated answer sentences/sections; this should be handled as repetition/answer quality, not a long-output failure.
+- 32k prompts slightly exceeded the base model's `max_position_embeddings=32768` in this run (`32785` / `32804` prompt tokens). The smoke script now clamps future prompt budgets with a safety margin to avoid accidental context overflow.
+- Peak memory around 20.3GB on one 4090 for 32k inference suggests 32k single-GPU evaluation is feasible, but training at 32k still needs sharded full-model planning and likely lower throughput.
+
+## Base model candidate: Ministral-3-8B-Base-2512
+
+Decision: evaluate `mistralai/Ministral-3-8B-Base-2512` as the next long-context base candidate while keeping `Qwen2.5-Coder-7B` as the current code-agent pipeline baseline.
+
+ModelScope metadata download succeeded for:
+
+```text
+mistralai/Ministral-3-8B-Base-2512
+```
+
+Key facts from `config.json` and `README.md`:
+
+```text
+license: Apache-2.0
+type: base pre-trained, not instruct
+architecture: Mistral3ForConditionalGeneration
+model_type: mistral3
+text model_type: ministral3
+language model size: 8.4B
+vision encoder: 0.4B
+hidden_size: 4096
+layers: 34
+attention_heads: 32
+kv_heads: 8
+vocab_size: 131072
+dtype: bf16
+max_position_embeddings: 262144
+rope: YaRN, factor=16, original_max_position_embeddings=16384, rope_theta=1000000
+sliding_window: null
+eos_token_id: 2 (`</s>`)
+pad_token_id: 11 (`<pad>`)
+recommended inference: vLLM >= 1.12.0
+Transformers requirement: 5.0.0rc0 or main plus mistral-common >= 1.8.6
+```
+
+Comparison to current Qwen baseline:
+
+```text
+Qwen2.5-Coder-7B:
+- strong coder-specialized baseline
+- pipeline already validated with PP+ZeRO-1
+- native context 32k
+- Qwen-specific PP trainer/export scripts already exist
+
+Ministral-3-8B-Base-2512:
+- 256k long-context native target via YaRN config
+- base model, good for full-model post-training
+- Apache-2.0
+- 8B scale is realistic for 8 x 4090
+- not coder-specialized; code/agent ability must be measured
+- current Qwen PP trainer cannot be reused directly because architecture differs
+- likely needs a separate environment because current stack is Transformers 4.57 / vLLM 0.11, while the model card requests Transformers 5 / vLLM >= 1.12
+```
+
+Planned bake-off before switching training base:
+
+1. Download full weights from ModelScope to `checkpoints/Ministral-3-8B-Base-2512`. Done: local checkpoint is ~34GB and includes both `consolidated.safetensors` and 4 HF safetensor shards.
+2. Create a separate `slm-coder-ministral3` environment or otherwise avoid breaking the Qwen environment. Required: current `slm-coder-qwen3` has Transformers 4.57.1, vLLM 0.11.0, mistral-common 1.8.5. Tokenizer loads with `eos_token_id=2`, `pad_token_id=11`, but `AutoConfig.from_pretrained` fails with `KeyError: 'ministral3'`; the model card asks for Transformers 5.0.0rc0/main and mistral-common >= 1.8.6.
+3. Validate text-only load/generate with official tokenizer backend.
+4. Run generation artifact eval, AgentBench-v0, and long-context smoke at 32k/64k/128k/256k.
+5. If code-agent quality is acceptable and 128k/256k behavior is stable, adapt full-model training to Ministral3.
+## Base model decision: Qwen3.5-9B-Base
+
+Decision update: use `Qwen/Qwen3.5-9B-Base` as the next main base candidate instead of Ministral3. Keep Qwen2.5-Coder-7B as the validated pipeline baseline, but switch the long-context candidate path back to Qwen because Qwen3.5 matches the existing chat/control-token ecosystem and has stronger expected agent/coding alignment.
+
+ModelScope metadata and full checkpoint download succeeded:
+
+```text
+checkpoint: checkpoints/Qwen3.5-9B-Base
+size: ~19GB
+files: 4 safetensor shards plus config/tokenizer metadata
+license: Apache-2.0
+type: pre-trained/base model for fine-tuning, ICL experiments, research/development
+architecture: Qwen3_5ForConditionalGeneration
+model_type: qwen3_5
+text model_type: qwen3_5_text
+language model size: 9B
+hidden_size: 4096
+layers: 32
+vocab_size: 248320
+context: 262,144 native, extensible up to 1,010,000 tokens
+attention: hybrid linear attention + full attention; full attention interval = 4
+rope_theta: 10,000,000
+eos_token_id: 248044 (`<|endoftext|>`)
+chat end token: 248046 (`<|im_end|>`)
+```
+
+Environment:
+
+```text
+env: slm-coder-qwen35
+python: 3.11
+torch: 2.8.0+cu128
+transformers: 5.10.0.dev0 from Hugging Face main
+accelerate: 1.13.0
+numpy: 2.4.6
+```
+
+Compatibility results:
+
+```text
+AutoConfig loads: Qwen3_5Config, qwen3_5 / qwen3_5_text, max_position_embeddings=262144
+AutoTokenizer loads: Qwen2Tokenizer, eos_token_id=248044, pad_token_id=248044, <|im_end|>=248046
+AutoModelForCausalLM text-generation smoke loads and generates on cuda:0
+```
+
+Smoke generation output for prompt `The answer to 2+2 is`:
+
+```text
+input_tokens: 8
+generated_tokens: 64
+output starts: " 4. This is a fundamental arithmetic fact..."
+```
+
+Important note: initial heredoc-based `conda run ... python - <<'PY'` smoke commands produced empty output because the script body was not passed as intended. Writing a temporary Python script and running it via `conda run -n slm-coder-qwen35 python /tmp/qwen35_smoke.py` works.
+
+Next validation steps:
+
+1. Adapt generation/eval scripts to work cleanly under `slm-coder-qwen35` with Qwen3.5's EOS and tokenizer.
+2. Run generation artifact eval on 20 prompts.
+3. Run AgentBench-v0 against Qwen3.5 base.
+4. Run long-context smoke at 32k/64k/128k/256k.
+5. If evals are strong, plan full-model post-training for Qwen3.5; Qwen2-specific PP trainer will still need architecture adaptation because Qwen3.5 uses hybrid linear/full attention and different model classes.
+
+## Qwen3.5-9B-Base bake-off partial results
+
+Script fixes made before eval:
+
+```text
+scripts/run_long_context_smoke.py: prompt budget now reads model.config/text_config.max_position_embeddings before tokenizer.model_max_length, so Qwen3.5 uses its 262,144-token config instead of a 32k fallback.
+scripts/run_agentbench_v0.py: added missing --raw-eos flag because generation already supports Qwen chat EOS via <|im_end|>.
+```
+
+AgentBench-v0 result:
+
+```text
+model: checkpoints/Qwen3.5-9B-Base
+env: slm-coder-qwen35
+tasks: 6
+passed: 4
+patch_parse_failures: 2
+length_diagnostics.hit_max_new_tokens: 3  # profile-only, not a failure by itself
+artifact_failures: repeated_answer_sentence=2
+by_family:
+- debug_fix: 1/2
+- repo_read: 1/1
+- single_file_edit: 0/1
+- test_repair: 2/2
+```
+
+Interpretation: raw base Qwen3.5 is usable but weaker than the Qwen2.5-Coder clean500 post-trained baseline on this toy AgentBench-v0 slice (Qwen2.5 clean500: 6/6). The main observed task issue is instruction/format discipline: two code/patch tasks did not produce a parseable fenced code block. AgentBench-v0 is a lightweight rubric/proxy benchmark, not execution-verified task success: 3/6 hit `max_new_tokens`, 2/6 failed patch parsing, 3/6 had mismatched think tags after rescoring, 2/6 repeated answer sentences, and at least one counted pass was truncated. This does not rule out Qwen3.5 as a base; it means post-training data should emphasize code-agent patch formatting, well-formed reasoning tags, and concise final-answer structure.
+
+Long-context preflight:
+
+```text
+command: 32k, task-set=both, max_new_tokens=512, single CUDA_VISIBLE_DEVICES=1
+result: failed during first generation prefill with torch.OutOfMemoryError
+memory at failure: GPU process used ~23.44GiB / 23.52GiB; PyTorch allocated ~22.96GiB
+stack: qwen3_5 linear_attn torch_chunk_gated_delta_rule fallback path
+warning: fast path unavailable; missing flash-linear-attention and/or causal-conv1d
+```
+
+Interpretation: this is not a model context-limit failure; config loading reports 262,144 max positions. It is a runtime/kernel issue on a single 24GB 4090 when Transformers falls back to the torch implementation for Qwen3.5 hybrid linear attention. Before meaningful 32k/64k/128k/256k eval, install the recommended fast-path dependencies or use an optimized runtime/multi-GPU inference setup. Generation artifact sanity:
+
+```text
+full eval20 command: stopped after ~45 minutes because Qwen3.5 Transformers torch fallback was too slow on single GPU for 20 x 768-token generations. The original eval20 markdown is a non-result/empty artifact and should not be cited. A fast-path eval20 rerun with max_new_tokens=256 was also stopped after ~22 minutes with no flushed output; treat eval20 as unresolved for this bake-off. Usable evidence is eval3 sanity, AgentBench-v0, and long-context smoke.
+small sanity command: limit=3, max_new_tokens=256, single GPU
+outputs: 3
+has_file_sep: 0
+unclosed_think: 0
+mismatched_think: 1
+multiple_think_blocks: 0
+assistant_after_answer: 0
+repeated_answer_sentence: 0
+think_tokenish: all 0
+answer_tokenish: min=8, p50=188, max=198
+```
+
+The mismatched case is an isolated closing `</think>` at the end of the answer without a preceding `<think>`. `scripts/eval_generation_artifacts.py` now tracks `mismatched_think = think_open != think_close`; `scripts/run_agentbench_v0.py` and `scripts/run_long_context_smoke.py` include that artifact key in summaries.
+
+Updated AgentBench-v0 artifact summary after rescoring with `mismatched_think`:
+
+```text
+tasks: 6
+passed: 4
+patch_parse_failures: 2
+artifact_failures:
+- mismatched_think: 3
+- repeated_answer_sentence: 2
+```
+
+Operational conclusion: fast path is now required and available for Qwen3.5 eval. `flash-linear-attention==0.5.0` installed cleanly. `causal-conv1d==1.6.2.post1` needed a patched local source build because the official wheel download was unreliable and the package hard-coded many CUDA architectures. Working recipe:
+
+```text
+conda install -n slm-coder-qwen35 -c nvidia -y cuda-nvcc=12.8.93 cuda-cudart-dev=12.8 cuda-cccl=12.8
+python -m pip download --no-binary causal-conv1d --no-deps causal-conv1d==1.6.2.post1 -d /tmp/causal-conv1d-build
+tar xzf /tmp/causal-conv1d-build/causal_conv1d-1.6.2.post1.tar.gz
+patch setup.py CUDA cc_flag gencode list to only:
+  -gencode arch=compute_89,code=sm_89
+CAUSAL_CONV1D_FORCE_BUILD=TRUE MAX_JOBS=16 conda run -n slm-coder-qwen35 python -m pip install --no-build-isolation --no-cache-dir .
+conda run -n slm-coder-qwen35 python -m pip install flash-linear-attention==0.5.0
+```
+
+Validation:
+
+```text
+import causal_conv1d, causal_conv1d_cuda: OK
+Qwen3.5 short generate fast-path warning count: 0
+```
+
+Fast-path 32k long-context smoke:
+
+```text
+model: checkpoints/Qwen3.5-9B-Base
+env: slm-coder-qwen35
+runtime: single RTX 4090, CUDA_VISIBLE_DEVICES=0
+length: 32768
+task-set: both
+max_new_tokens: 256
+cases: 2
+success: 1/2
+needle: 1/1
+repo_context: 0/1
+artifact_failures: none
+seconds: min=79.862, max=126.703
+peak_memory_gb: 21.992
+generated_tokens: both hit 256  # profile-only
+```
+
+Interpretation: enabling FLA + causal-conv1d resolves the previous single-card 32k OOM and removes the Qwen3.5 fast-path warning. Single-card 32k is close to the 4090 memory limit (~22GB allocated peak), so 64k+ should be profiled carefully and may require multi-GPU inference even with fast path.
+
+64k single-card fast-path preflight:
+
+```text
+length: 65536
+runtime: single RTX 4090, CUDA_VISIBLE_DEVICES=0
+result: failed with torch.OutOfMemoryError in FLA chunk_gated_delta_rule_fwd_h
+allocation at failure: requested 1024 MiB; process used ~23.46 GiB / 23.52 GiB
+```
+
+Interpretation: 64k exceeds single-card 4090 memory even with Qwen3.5 fast path, so 64k/128k/256k smoke should use multi-GPU inference or lower generation/cache settings.
+
+64k 8-GPU fast-path smoke after prompt-construction optimization:
+
+```text
+runtime: CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 with device_map=auto
+length: requested 65536; actual prompt tokens ~64459-64462 before later fill-margin adjustment
+cases: 2
+success: 2/2
+needle: 1/1
+repo_context: 1/1
+artifact_failures: mismatched_think=2
+seconds: min=77.268, max=112.508
+generated_tokens: min=144, max=256
+```
+
+Operational note: the first 64k 8-GPU run appeared stuck for ~30 minutes because prompt construction was O(N^2): the runner appended one filler paragraph at a time and retokenized the whole prompt. `scripts/run_long_context_smoke.py` now estimates filler repeats and trims with binary search, reducing 64k prompt construction to about 4 seconds. It also records multi-GPU peak memory as per-device max and sum rather than only `cuda:0`.
+
+128k 8-GPU fast-path smoke:
+
+```text
+runtime: CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 with device_map=auto
+length: 131072 prompt tokens
+cases: 2
+success: 2/2
+needle: 1/1
+repo_context: 1/1
+artifact_failures: mismatched_think=2
+seconds: min=125.901, max=162.297
+generated_tokens: min=151, max=256
+peak_memory_gb per-device max: 20.04
+peak_memory_sum_gb: 132.509
+```
+
+Interpretation: 128k is feasible on 8 x RTX 4090 with Qwen3.5 fast path enabled, with per-device memory still below 24GB but limited headroom. Persistent artifact issue remains mismatched/stray `</think>` even when task success is high.
+
+256k 8-GPU fast-path preflight:
+
+```text
+runtime: CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 with device_map=auto
+length: 262144
+result: failed with torch.OutOfMemoryError during FLA chunk_gated_delta_rule prefill
+allocation at failure: requested ~1016 MiB on GPU 1; process used ~22.86 GiB / 23.52 GiB
+stack: fla.ops.gated_delta_rule.chunk_fwd chunk_gated_delta_rule_fwd_intra allocating A = torch.zeros(B, T, HV, BT, ...)
+```
+
+Interpretation: this is a memory/runtime ceiling on 8 x 24GB for this Transformers+Accelerate inference path, not a model config context-limit failure. Native 256k is supported by config, but this runtime cannot prefill 256k on 8 x 4090 with the current device map and max_new_tokens=256. A 192k follow-up probe also failed with OOM in FLA prefill (`chunk_delta_h.py`, requested 3.00 GiB on GPU 1 with ~1.80 GiB free). A 160k probe also failed with OOM in FLA prefill (`chunk_o.py`, requested 1.25 GiB on GPU 1 with ~1.20 GiB free). A 144k probe passed but is close to the memory limit.
+
+144k 8-GPU fast-path smoke:
+
+```text
+runtime: CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 with device_map=auto
+length: 147456 prompt tokens
+cases: 2
+success: 2/2
+needle: 1/1
+repo_context: 1/1
+artifact_failures: mismatched_think=1
+seconds: min=130.836, max=166.796
+generated_tokens: min=151, max=256
+peak_memory_gb per-device max: 22.242
+peak_memory_sum_gb: 146.977
+```
+
+Long-context conclusion for Qwen3.5-9B-Base on this runtime:
+
+```text
+32k single RTX 4090: pass, peak ~21.99GB
+64k single RTX 4090: OOM
+64k 8 x RTX 4090: pass, 2/2
+128k 8 x RTX 4090: pass, 2/2, per-device peak ~20.04GB
+144k 8 x RTX 4090: pass, 2/2, per-device peak ~22.24GB
+160k 8 x RTX 4090: OOM
+192k 8 x RTX 4090: OOM
+256k 8 x RTX 4090: OOM
+```
+
+Practical smoke ceiling is therefore about 144k for `transformers==5.10.0.dev0` + Accelerate `device_map=auto` + FLA/causal-conv1d on 8 x 24GB 4090. The model config supports 262k, but this local inference stack does not reach native 256k without a more memory-efficient runtime, different device mapping, lower cache/generation settings, or additional offload/parallelism. Persistent quality artifact across long-context runs: stray/mismatched `</think>`.
+
+## Qwen3.5 full-model training adaptation notes
+
+A workflow audit of the existing Qwen2 PP+ZeRO1 trainer/exporter found that Qwen3.5 adaptation must be treated as a new architecture, not a model-path swap.
+
+Key corrections:
+
+```text
+Existing Qwen2 trainer assumptions:
+- imports Qwen2DecoderLayer, Qwen2RMSNorm, Qwen2RotaryEmbedding, create_causal_mask
+- assumes homogeneous full-attention decoder layers
+- assumes HF language weights under model.embed_tokens, model.layers.N, model.norm, lm_head
+- exporter hard-codes final PP output layer as 29 for the 28-layer Qwen2.5 model
+
+Qwen3.5 local checkpoint realities:
+- top-level architecture: Qwen3_5ForConditionalGeneration, not a plain text-only CausalLM
+- language config is nested under text_config
+- text_config.num_hidden_layers = 32
+- text_config.layer_types mixes linear_attention and full_attention, roughly three linear layers then one full-attention layer
+- text weights are under model.language_model.*:
+  - model.language_model.embed_tokens.weight
+  - model.language_model.layers.{i}.*
+  - model.language_model.norm.weight
+  - lm_head.weight remains top-level
+- checkpoint also contains model.visual.* and mtp.* tensors plus multimodal processor metadata
+```
+
+Implication: a Qwen3.5 PP trainer should likely be a new `training/pp_qwen35_full_zero1.py` that explicitly trains the **text language model submodule** only. It should instantiate upstream Qwen3.5 text decoder layers from the matching Transformers source, preserve `text_config.layer_types`, and not decompose linear-attention internals. It must mirror the upstream text forward for masks, RoPE/M-RoPE, cache_position, and layer call arguments; blindly reusing Qwen2 `create_causal_mask` / `Qwen2RotaryEmbedding` is unsafe.
+
+Exporter decision is required before implementation:
+
+1. **Text-only export**: rewrite config/model type to a compatible text-only CausalLM artifact and export only language weights under text-style prefixes. This is simpler for code-agent SFT but must not pretend to be the original multimodal `Qwen3_5ForConditionalGeneration` artifact.
+2. **Full conditional-generation export with pass-through**: replace trained `model.language_model.*` and `lm_head.weight` tensors, while copying unchanged `model.visual.*`, `mtp.*`, and processor/config metadata from the base checkpoint. This preserves original load semantics but requires explicit pass-through handling in the exporter.
+
+The first implementation step should not be full distributed training. Do preflight scripts first:
+
+```text
+1. Inspect the exact upstream Qwen3.5 text class names in the installed Transformers source.
+2. Load top-level config and derive the effective text config.
+3. Instantiate one linear_attention layer (e.g. layer 0) and one full_attention layer (e.g. layer 3).
+4. Compare their state_dict suffixes against model.language_model.layers.0.* and model.language_model.layers.3.* in model.safetensors.index.json.
+5. Do a zero-step load/save/export roundtrip before any paid training run.
+```
+
+Preflight status:
+
+```text
+script: scripts/inspect_qwen35_text_stack.py
+no-load output: notes/qwen35_text_stack_preflight_noload.json
+full output: notes/qwen35_text_stack_preflight_full.json
+status: PASS
+
+AutoModelForCausalLM class: Qwen3_5ForCausalLM
+root text model class: Qwen3_5TextModel
+root children: embed_tokens, layers, norm, rotary_emb
+loaded module prefix: model.*
+checkpoint text prefix: model.language_model.*
+
+layer 0:
+- class: Qwen3_5DecoderLayer
+- type: linear_attention
+- children: linear_attn, mlp, input_layernorm, post_attention_layernorm
+- checkpoint prefix: model.language_model.layers.0.
+- state suffix count: 14
+- checkpoint suffix count: 14
+- missing/extra/shape mismatches: none
+
+layer 3:
+- class: Qwen3_5DecoderLayer
+- type: full_attention
+- children: self_attn, mlp, input_layernorm, post_attention_layernorm
+- checkpoint prefix: model.language_model.layers.3.
+- state suffix count: 11
+- checkpoint suffix count: 11
+- missing/extra/shape mismatches: none
+```
+
+Important implementation implication: `AutoModelForCausalLM` already exposes a natural text-only `Qwen3_5ForCausalLM` / `Qwen3_5TextModel` view. The checkpoint index uses full-wrapper keys (`model.language_model.*`), but the loaded text-only module uses `model.*`; suffixes match exactly for both linear-attention and full-attention decoder layers. Therefore the first trainer/exporter should target a text-only CausalLM artifact. Export should rewrite from PP text stages into a text-only HF layout (`model.embed_tokens`, `model.layers.*`, `model.norm`, `lm_head`) rather than preserving the original full conditional-generation index with visual/MTP tensors. A full-wrapper pass-through exporter can be added later if multimodal compatibility becomes necessary.
+
+Training route note: PP+ZeRO1 remains the best currently validated 8-GPU full-model route in this repo, but the remembered project preference is still sharded full-model post-training over LoRA/QLoRA/DDP. For Qwen3.5, decide after a one-step PP smoke and a key-mapping/export roundtrip whether PP+ZeRO1 remains the main path or whether FSDP2/other sharded full-model training is a better long-context route.
+
+## Qwen3.5 text-only PP+ZeRO1 smoke/export result
+
+Validated the Qwen3.5 text-only PP path through one smoke train step, DeepSpeed checkpoint save, text-only HF export, and HF load/generation.
+
+```text
+training log: logs/qwen35_9b_text_pp_zero1_smoke_sgd.log
+export log: logs/qwen35_9b_text_pp_zero1_smoke_sgd_export.log
+trainer: training/pp_qwen35_text_full_zero1.py
+exporter: scripts/export_pp_qwen35_text_to_hf.py
+base checkpoint: checkpoints/Qwen3.5-9B-Base
+PP topology: input=0 decoder=1..32 output=33 across 8 stages
+model view: Qwen3.5 text-only CausalLM, source keys from model.language_model.*
+layers: 32 total = 24 linear_attention + 8 full_attention
+dataset: 1955 usable samples, 1838 overlength dropped from 3793 total
+optimizer: SGD smoke mode with DeepSpeed zero_allow_untested_optimizer
+max_steps: 1
+result: step 1/1 completed, loss=1.1172, iter time=68.186s, elapsed=68.2s
+training wall clock: 176.2s total, 176.23s/step
+checkpoint: outputs/qwen35_9b_text_pp_zero1_smoke_sgd tag=step1_final
+```
+
+Exported HF artifact:
+
+```text
+artifact: outputs/qwen35_9b_text_pp_zero1_smoke_sgd_hf
+safetensor shards: 4
+shard tensor counts: 14, 53, 58, 302
+export tensor count: 427
+export metadata total_size: 17,907,606,528 bytes
+safetensor file-size sum: 17,907,655,856 bytes
+config architecture: Qwen3_5ForCausalLM
+config model_type: qwen3_5_text
+config layers/hidden/vocab: 32 / 4096 / 248320
+index layout: text-only HF keys such as lm_head.weight, model.embed_tokens.weight, model.layers.*, model.norm.weight
+excluded by design: no model.visual.* or mtp.* keys in the exported index
+```
+
+HF load/generation verification used `outputs/qwen35_9b_text_pp_zero1_smoke_sgd_hf` with `AutoTokenizer` and `AutoModelForCausalLM.from_pretrained(..., torch_dtype=torch.bfloat16, device_map="auto", trust_remote_code=True)`. It loaded all 427 tensors as `Qwen3_5ForCausalLM`; a forward pass on `def add(a, b):` produced logits shape `(1, 6, 248320)` and all-finite logits. Greedy `max_new_tokens=8` generation output:
+
+```text
+def add(a, b):
+    return a + b
+
+def
+```
+
+Interpretation: the PP stage construction, base weight load, forward/backward schedule, checkpoint write, text-only key remap, HF config/index, and minimal inference path are now smoke-validated. This is plumbing validation only: the successful run used SGD with `lr=0.0` to avoid Adam moment memory, so it does not demonstrate meaningful training quality. Earlier failed attempts remain useful optimizer/runtime notes:
+
+```text
+logs/qwen35_9b_text_pp_zero1_smoke.log
+- loaded HF safetensors into 8-way PP stages and reached max_steps=1 training start
+- then NCCL watchdog reported stuck collectives after ~480s, so no completed step/checkpoint from this run
+
+logs/qwen35_9b_text_pp_zero1_smoke_fixed.log
+- fixed topology/model load still reached weight loading and dataset setup
+- DeepSpeed FusedAdam extension build failed because CUDA headers were incomplete in the env:
+  fatal error: cusparse.h: No such file or directory
+
+logs/qwen35_9b_text_pp_zero1_smoke_fixed_adamw.log
+- torch AdamW avoided the FusedAdam compile path but OOMed at the first step on 24GB 4090s
+- ranks reported ~4.0-4.6 GiB allocation failures with ~19-22 GiB already in use
+```
+
+Before real Qwen3.5 post-training, fix the optimizer strategy/toolchain and rerun a short nonzero-LR job plus generation/eval sanity checks from the exported HF artifact.
+
+Follow-up update-proof smoke:
+
+```text
+lr=1e-7 one-step SGD smoke:
+- log: logs/qwen35_9b_text_pp_zero1_smoke_sgd_lr1e7.log
+- checkpoint: outputs/qwen35_9b_text_pp_zero1_smoke_sgd_lr1e7 tag=step1_final
+- completed step 1/1 with loss=1.1172, but tensor deltas were too small for a convincing update proof
+- delta vs lr=0.0 smoke: lm_head nonzero=1242 / 1,017,118,720, max_abs_delta≈9e-14; embed and layer norm remained exact-zero
+
+lr=1e-2 five-step SGD smoke:
+- log: logs/qwen35_9b_text_pp_zero1_sgd_lr1e2_steps5.log
+- completed step 1/5, then failed on the next optimizer step in DeepSpeed ZeRO grad-norm calculation
+- OOM site: torch.linalg.vector_norm(g.data.double()) inside deepspeed/runtime/zero/stage_1_and_2.py
+- ranks 0/7 attempted ~7.58 GiB double grad-norm allocation with ~17.5-18.0 GiB already in use
+
+lr=1e-2 one-step SGD smoke:
+- log: logs/qwen35_9b_text_pp_zero1_sgd_lr1e2_step1.log
+- checkpoint: outputs/qwen35_9b_text_pp_zero1_sgd_lr1e2_step1 tag=step1_final
+- completed step 1/1, loss=1.1172, iter time=68.408s, training wall clock=169.4s
+- tensor deltas vs base checkpoint are finite and bf16-visible:
+  - model.language_model.embed_tokens.weight: nonzero=15027, max_abs_delta=3.0518e-05
+  - layer0 input_layernorm.weight: nonzero=4, max_abs_delta=4.7684e-07
+  - layer0 linear_attn.in_proj_qkv.weight: nonzero=18943, max_abs_delta=3.0518e-05
+  - layer0 linear_attn.out_proj.weight: nonzero=43202, max_abs_delta=1.0681e-04
+  - layer0 mlp.gate_proj.weight: nonzero=44265, max_abs_delta=1.5259e-05
+  - lm_head.weight: nonzero=13674, max_abs_delta=1.2207e-04
+- exported artifact: outputs/qwen35_9b_text_pp_zero1_sgd_lr1e2_step1_hf
+- export log: logs/qwen35_9b_text_pp_zero1_sgd_lr1e2_step1_export.log
+- export result: 4 safetensor shards, 427 tensors, total_size=17,907,606,528 bytes
+- HF roundtrip: AutoModelForCausalLM loads as Qwen3_5ForCausalLM, logits shape=(1, 6, 248320), finite=True, short greedy generation matches the plumbing smoke format
+```
+
+Interpretation: the PP trainer now has a true low-memory update proof, not just lr=0 serialization. This still does not solve real post-training: multi-step SGD can OOM in ZeRO grad-norm double conversion, torch AdamW OOMs on Adam moment state, and FusedAdam needs a working CUDA header/toolchain path.
+
+2026-05-30 optimizer stabilization follow-up:
+
+```text
+No-clip SGD 5-step control:
+- log: logs/qwen35_9b_text_pp_zero1_sgd_lr1e2_steps5_noclip.log
+- command mode: OPTIMIZER=sgd, LEARNING_RATE=1e-2, MAX_STEPS=5, SAVE_FINAL=0, DISABLE_GRADIENT_CLIPPING=1, DIAGNOSE_TRAINABLE_PARAMS=1
+- runtime config mutation worked: DeepSpeed gradient clipping disabled at runtime; SGD used as client optimizer with zero_allow_untested_optimizer=true
+- completed 5/5 finite-loss steps:
+  step 1 loss=1.1172, elapsed=69.1s
+  step 2 loss=1.1250, elapsed=70.7s
+  step 3 loss=1.7734, elapsed=72.1s
+  step 4 loss=6.5312, elapsed=73.7s
+  step 5 loss=9.3125, elapsed=75.1s
+- Training complete: 5 steps in 75.1s (15.02s/step)
+```
+
+Interpretation: the previous multi-step SGD OOM was not a fundamental PP training-loop failure. It came from DeepSpeed ZeRO gradient clipping/global-grad-norm behavior, specifically the large temporary double-precision norm allocation. Disabling clipping is enough for the low-memory SGD control to proceed.
+
+```text
+Frozen-vocab FusedAdam no-clip smoke:
+- log: logs/qwen35_9b_text_pp_zero1_fusedadam_freeze_vocab_noclip_steps2.log
+- output dir: outputs/qwen35_9b_text_pp_zero1_fusedadam_freeze_vocab_noclip_steps2
+- command mode: OPTIMIZER=fused_adam, LEARNING_RATE=5e-6, MAX_STEPS=2, MAX_LENGTH=512, SAVE_FINAL=0, FREEZE_EMBED_LM_HEAD=1, DISABLE_GRADIENT_CLIPPING=1, DIAGNOSE_TRAINABLE_PARAMS=1
+- FusedAdam toolchain/JIT path was no longer the blocker; optimizer started and completed the first train_batch log line
+- endpoint freezing worked:
+  rank 0 params: total=1,235,525,824 trainable=218,407,104 frozen=1,017,118,720 newly_frozen=1,017,118,720
+  rank 7 params: total=1,226,846,720 trainable=209,728,000 frozen=1,017,118,720 newly_frozen=1,017,118,720
+- non-endpoint ranks still each owned about 1.07B-1.08B trainable decoder parameters:
+  rank 1 trainable=1,083,352,320
+  rank 2 trainable=1,083,352,320
+  rank 3 trainable=1,074,669,120
+  rank 4 trainable=1,083,352,320
+  rank 5 trainable=1,083,352,320
+  rank 6 trainable=1,083,352,320
+- reached:
+  optimizer: fused_adam
+  DeepSpeed gradient clipping disabled at runtime
+  Starting training: max_steps=2
+  steps: 1 loss: 1.1172 iter time (s): 72.595 samples/sec: 0.014
+  step 1/2 loss=1.1172 elapsed=72.6s
+- then failed during the optimizer step for the next train_batch with CUDA OOM on decoder-heavy non-endpoint ranks:
+  deepspeed/runtime/zero/stage_1_and_2.py, line 2184, in step
+      int(self.partition_size[i])).to(self.single_partition_of_fp32_groups[i].dtype)
+  torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 4.04 GiB (rank 2)
+  torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 4.00 GiB (rank 3)
+  torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 4.04 GiB (rank 4)
+- torchrun/elastic reported ChildFailedError with root cause rank 2 exitcode=1, and conda run reported the trainer command failed
+```
+
+Interpretation: freezing `embed_tokens` and `lm_head` removes the endpoint vocab Adam-state problem, and disabling clipping removes the double-norm temporary allocation, but PP+ZeRO1 with data-parallel size 1 still does not shard optimizer/FP32 state across pipeline stages. The decoder-heavy stages retain roughly 1.08B trainable parameters each, so FusedAdam still needs another ~4 GiB allocation during ZeRO stage-1/2 optimizer stepping and OOMs on 24GB GPUs. Therefore Qwen3.5-9B text-only PP+ZeRO1 is validated for plumbing, low-memory SGD controls, checkpoint/export/HF roundtrip, and update proof, but it is not a viable real full-rank Adam/FusedAdam training route on the current 8x24GB setup without additional sharding/offload.
+
+Operational note: the background task notification for the frozen-vocab FusedAdam smoke reported exit code 0 even though the trainer failed. The likely cause is running a failing training command through `tee` without preserving the upstream exit status. Future long-running training commands that pipe to logs should use a pipefail wrapper, for example:
+
+```bash
+bash -o pipefail -c '... 2>&1 | tee logs/file.log'
+```
+
+Next architectural branch: stop PP+ZeRO1 Adam retries unless a new memory-reduction strategy is introduced. Plan a Qwen3.5 text-only sharded/offloaded path instead, most likely ZeRO-3, FSDP2, CPU optimizer offload, or another topology that shards optimizer state beyond pipeline-local ownership.
+
+2026-05-30 FSDP2 feasibility follow-up:
+
+Implementation changes for the FSDP2 smoke path:
+
+```text
+training/configs/fsdp2_qwen35_text.json
+- new Qwen3.5 text FSDP2 config
+- fsdp_version=2
+- fsdp_transformer_layer_cls_to_wrap=["Qwen3_5DecoderLayer"]
+- fsdp_offload_params=false
+- fsdp_use_orig_params=true
+- activation_checkpointing=false, so training/sft_lora.py uses standard non-reentrant gradient checkpointing
+
+training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- new launcher around training/sft_lora.py
+- default model: checkpoints/Qwen3.5-9B-Base
+- default train file: data/processed/qwen_sft_reasoning_train_full.jsonl
+- default MAX_LENGTH=512, MAX_STEPS=1, LEARNING_RATE=1e-6
+- uses conda env slm-coder-qwen35
+- uses --train-mode full, --bf16, --fsdp "full_shard auto_wrap", --no-eval, --no-save, --no-final-save
+- REPORT_TO=none by default so the qwen35 env does not require tensorboard
+
+training/sft_lora.py
+- PEFT imports are now lazy, so full-model FSDP2 does not require peft in the qwen35 env
+- added --report-to, with 'none' disabling Trainer reporting callbacks
+- message encoding now falls back to role-prefixed text if the Qwen3.5 chat template rejects a row or prefix with errors such as 'No user query found in messages'
+```
+
+Static/model checks:
+
+```text
+conda run -n slm-coder-qwen35 python -m py_compile training/sft_lora.py training/pp_qwen35_text_full_zero1.py
+bash -n training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+
+Qwen3.5 config introspection:
+- config_class: Qwen3_5Config
+- model_type: qwen3_5
+- architectures: ['Qwen3_5ForConditionalGeneration']
+- text_config_class: Qwen3_5TextConfig
+- text_num_hidden_layers: 32
+- text_hidden_size: 4096
+- text_vocab_size: 248320
+
+Meta-device AutoModelForCausalLM load:
+- model_class: Qwen3_5ForCausalLM
+- core_class: Qwen3_5TextModel
+- layers: ModuleList, 32
+- layer0_class: Qwen3_5DecoderLayer
+```
+
+FSDP2 smoke/ramp results:
+
+```text
+512 / 1-step smoke:
+- log: logs/qwen35_9b_text_full_fsdp2_512_step1_smoke.log
+- output dir: outputs/qwen35_9b_text_full_fsdp2_512_step1_smoke
+- command: MAX_LENGTH=512 MAX_STEPS=1, pipefail + tee
+- trainable params: 8,953,803,264 / 8,953,803,264 (100%)
+- train rows: kept=1955 total=3793 dropped_overlength=1838
+- completed 1/1 optimizer step
+- loss=0.7334, grad_norm=5.688, learning_rate=1e-6
+- train_runtime=70.61s, train_samples_per_second=0.113, train_steps_per_second=0.014
+
+1024 / 3-step ramp:
+- log: logs/qwen35_9b_text_full_fsdp2_1024_steps3_smoke.log
+- output dir: outputs/qwen35_9b_text_full_fsdp2_1024_steps3_smoke
+- train rows: kept=2996 total=3793 dropped_overlength=797
+- completed 3/3 optimizer steps
+- step losses: 1.097, 0.7261, 0.7223
+- grad_norms: 4.406, 3.516, 2.844
+- train_runtime=161.5s, train_samples_per_second=0.149, train_steps_per_second=0.019, train_loss=0.8486
+
+2048 / 3-step ramp:
+- log: logs/qwen35_9b_text_full_fsdp2_2048_steps3_smoke.log
+- output dir: outputs/qwen35_9b_text_full_fsdp2_2048_steps3_smoke
+- train rows: kept=3468 total=3793 dropped_overlength=325
+- completed 3/3 optimizer steps
+- step losses: 0.8372, 0.8134, 1.071
+- grad_norms: 3.969, 2.672, 2.969
+- train_runtime=171.7s, train_samples_per_second=0.140, train_steps_per_second=0.017, train_loss=0.9073
+
+4096 / 2-step ramp:
+- log: logs/qwen35_9b_text_full_fsdp2_4096_steps2_smoke.log
+- output dir: outputs/qwen35_9b_text_full_fsdp2_4096_steps2_smoke
+- train rows: kept=3762 total=3793 dropped_overlength=31
+- completed 2/2 optimizer steps
+- step losses: 0.9731, 1.084
+- grad_norms: 2.344, 2.016
+- train_runtime=278.3s, train_samples_per_second=0.057, train_steps_per_second=0.007, train_loss=1.029
+```
+
+Interpretation: Qwen3.5-9B text-only full-model FSDP2 is feasible on the 8x24GB setup at least through 4096 context for short Adam-style optimizer-step smokes, without CPU offload and without FSDP activation checkpointing. This is much slower than the Qwen2.5 7B PP+ZeRO1 path, but unlike Qwen3.5 PP+ZeRO1 FusedAdam it actually shards enough optimizer/model state to complete real full-rank optimizer steps. The next validation should be a longer no-save stability run at 4096 context, then a small native Trainer/FSDP save/load smoke before using this as the Qwen3.5 main training route.
+
+2026-05-31 Qwen3.5-4B FSDP2 follow-up:
+
+The 9B FSDP2 path can complete short 4096-context smokes, but the longer 4096 no-save stability run later hit a real memory ceiling around step 14 during backward on a longer sample. To test whether model size is the practical limiter for long-sequence SFT on 8x24GB, switched the same text-only FSDP2 path to `Qwen/Qwen3.5-4B`.
+
+Checkpoint download notes:
+
+```text
+checkpoint: checkpoints/Qwen3.5-4B
+source: Qwen/Qwen3.5-4B via hf-mirror.com
+files:
+- model.safetensors-00001-of-00002.safetensors: 5,329,398,688 bytes
+- model.safetensors-00002-of-00002.safetensors: 3,990,429,408 bytes
+- model.safetensors.index.json: 738 tensors, metadata total_size=9,319,737,856
+verification:
+- both safetensors headers parsed successfully
+- index tensors=738, file tensors=738, missing=0, extra=0
+```
+
+The mirror connection was unreliable for large files through `hf download` / Python `hf_hub_download` / one-shot `curl`, repeatedly failing with SSL record-layer or timeout errors. A looped `wget -c` resume strategy completed both shards and avoided concurrent per-rank downloads.
+
+4B config/model introspection:
+
+```text
+config_class: Qwen3_5Config
+text_config_class: Qwen3_5TextConfig
+architectures: ['Qwen3_5ForConditionalGeneration']
+text_num_hidden_layers: 32
+text_hidden_size: 2560
+text_vocab_size: 248320
+FSDP wrap class: Qwen3_5DecoderLayer, same as the 9B text-only config
+```
+
+Static checks:
+
+```text
+conda run -n slm-coder-qwen35 python -m py_compile training/sft_full.py
+bash -n training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+```
+
+4B FSDP2 smoke/stability results:
+
+```text
+512 / 1-step smoke:
+- command: MODEL=checkpoints/Qwen3.5-4B MAX_LENGTH=512 MAX_STEPS=1 OUTPUT_DIR=outputs/qwen35_4b_text_full_fsdp2_512_step1_smoke bash training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- log: logs/qwen35_4b_text_full_fsdp2_512_step1_smoke.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_512_step1_smoke_gpu.csv
+- trainable params: 4,205,751,296 / 4,205,751,296 (100%)
+- train rows: kept=1955 total=3793 dropped_overlength=1838
+- completed 1/1 optimizer step
+- loss=0.9058, grad_norm=9, learning_rate=1e-6
+- train_runtime=45.76s, train_samples_per_second=0.175, train_steps_per_second=0.022
+- peak GPU memory from monitor: 12,841 MiB
+
+4096 / 3-step smoke:
+- command: MODEL=checkpoints/Qwen3.5-4B MAX_LENGTH=4096 MAX_STEPS=3 OUTPUT_DIR=outputs/qwen35_4b_text_full_fsdp2_4096_step3_smoke bash training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- log: logs/qwen35_4b_text_full_fsdp2_4096_step3_smoke.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_4096_step3_smoke_gpu.csv
+- train rows: kept=3762 total=3793 dropped_overlength=31
+- completed 3/3 optimizer steps
+- step losses: 1.105, 1.23, 1.272
+- grad_norms: 4.25, 4.312, 5.094
+- train_runtime=84.06s, train_samples_per_second=0.286, train_steps_per_second=0.036, train_loss=1.202
+- peak GPU memory from monitor: 21,020 MiB
+
+4096 / 20-step stability smoke:
+- command: MODEL=checkpoints/Qwen3.5-4B MAX_LENGTH=4096 MAX_STEPS=20 OUTPUT_DIR=outputs/qwen35_4b_text_full_fsdp2_4096_step20_smoke bash training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- log: logs/qwen35_4b_text_full_fsdp2_4096_step20_smoke.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_4096_step20_smoke_gpu.csv
+- train rows: kept=3762 total=3793 dropped_overlength=31
+- completed 20/20 optimizer steps with no OOM
+- step losses: 1.105, 1.229, 1.272, 1.098, 1.126, 1.006, 1.201, 1.242, 0.9795, 0.9202, 1.152, 0.9205, 0.8044, 0.88, 1.257, 0.8975, 1.054, 0.6318, 1.284, 1.129
+- grad_norms: 4.25, 4.281, 4.781, 4.656, 4.5, 4.094, 4.25, 9.125, 4.656, 6, 7.969, 4.125, 5.438, 3.891, 4.031, 4.781, 3.484, 5.75, 3.484, 4.25
+- train_runtime=457.8s, train_samples_per_second=0.35, train_steps_per_second=0.044, train_loss=1.059
+- peak GPU memory from monitor: 21,844 MiB
+- per-GPU peak memory: g0=20,379 MiB, g1=18,964 MiB, g2=19,066 MiB, g3=21,364 MiB, g4=21,844 MiB, g5=21,844 MiB, g6=14,986 MiB, g7=21,040 MiB
+```
+
+Interpretation: Qwen3.5-4B is the first Qwen3.5 candidate in this repo that completed a 4096-context, full-model, Adam-style FSDP2 stability smoke for 20 optimizer steps on 8x24GB without CPU offload and without FSDP activation checkpointing. It still uses most of the 24GB cards on long samples (~21.8GB peak observed), so there is limited headroom for larger batch size or much longer packed sequences under this exact config. However, compared with 9B, the 4B model appears to make 4096-context full-model SFT practically viable on the current machine. Next recommended validation is a small native Trainer/FSDP save/load smoke, then a longer real training run at 4096 with periodic saves.

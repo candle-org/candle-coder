@@ -1,0 +1,549 @@
+{
+  "model": "checkpoints/Qwen3.5-9B-Base",
+  "versions": {
+    "torch": "2.8.0+cu128",
+    "torch_cuda": "12.8",
+    "transformers": "5.10.0.dev0",
+    "safetensors": "0.7.0"
+  },
+  "auto_config_class": "Qwen3_5Config",
+  "tokenizer": {
+    "class": "Qwen2Tokenizer",
+    "vocab_size": 248077,
+    "eos_token_id": 248044,
+    "pad_token_id": 248044,
+    "im_end_id": 248046,
+    "has_chat_template": true
+  },
+  "top_level": {
+    "architectures": [
+      "Qwen3_5ForConditionalGeneration"
+    ],
+    "model_type": "qwen3_5",
+    "has_text_config": true,
+    "has_vision_config": true,
+    "keys": [
+      "architectures",
+      "image_token_id",
+      "model_type",
+      "text_config",
+      "tie_word_embeddings",
+      "transformers_version",
+      "video_token_id",
+      "vision_config",
+      "vision_end_token_id",
+      "vision_start_token_id"
+    ]
+  },
+  "text_config": {
+    "class": "Qwen3_5TextConfig",
+    "model_type": "qwen3_5_text",
+    "num_hidden_layers": 32,
+    "hidden_size": 4096,
+    "vocab_size": 248320,
+    "max_position_embeddings": 262144,
+    "eos_token_id": 248044,
+    "layer_types": [
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention"
+    ],
+    "layer_schedule": {
+      "present": true,
+      "length": 32,
+      "counts": {
+        "full_attention": 8,
+        "linear_attention": 24
+      },
+      "first_full_attention": 3,
+      "indices_preview": {
+        "full_attention": [
+          3,
+          7,
+          11,
+          15,
+          19,
+          23,
+          27,
+          31
+        ],
+        "linear_attention": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          6,
+          8,
+          9
+        ]
+      }
+    },
+    "rope_parameters": {
+      "mrope_interleaved": true,
+      "mrope_section": [
+        11,
+        11,
+        10
+      ],
+      "rope_type": "default",
+      "rope_theta": 10000000,
+      "partial_rotary_factor": 0.25
+    },
+    "mtp_num_hidden_layers": 1
+  },
+  "weight_map_summary": {
+    "total_tensors": 775,
+    "top_counts": {
+      "lm_head": 1,
+      "model": 759,
+      "mtp": 15
+    },
+    "prefix_counts": {
+      "lm_head.weight": 1,
+      "model.language_model": 426,
+      "model.visual": 333,
+      "mtp.fc": 1,
+      "mtp.layers": 11,
+      "mtp.norm": 1,
+      "mtp.pre_fc_norm_embedding": 1,
+      "mtp.pre_fc_norm_hidden": 1
+    },
+    "has_visual": true,
+    "has_mtp": true,
+    "has_language_model": true
+  },
+  "language_prefix_examples": [
+    "model.language_model.embed_tokens.weight",
+    "model.language_model.layers.0.input_layernorm.weight",
+    "model.language_model.layers.0.linear_attn.A_log",
+    "model.language_model.layers.0.linear_attn.conv1d.weight",
+    "model.language_model.layers.0.linear_attn.dt_bias",
+    "model.language_model.layers.0.linear_attn.in_proj_a.weight",
+    "model.language_model.layers.0.linear_attn.in_proj_b.weight",
+    "model.language_model.layers.0.linear_attn.in_proj_qkv.weight",
+    "model.language_model.layers.0.linear_attn.in_proj_z.weight",
+    "model.language_model.layers.0.linear_attn.norm.weight",
+    "model.language_model.layers.0.linear_attn.out_proj.weight",
+    "model.language_model.layers.0.mlp.down_proj.weight",
+    "model.language_model.layers.0.mlp.gate_proj.weight",
+    "model.language_model.layers.0.mlp.up_proj.weight",
+    "model.language_model.layers.0.post_attention_layernorm.weight",
+    "model.language_model.layers.1.input_layernorm.weight",
+    "model.language_model.layers.1.linear_attn.A_log",
+    "model.language_model.layers.1.linear_attn.conv1d.weight",
+    "model.language_model.layers.1.linear_attn.dt_bias",
+    "model.language_model.layers.1.linear_attn.in_proj_a.weight"
+  ],
+  "visual_prefix_examples": [
+    "model.visual.blocks.0.attn.proj.bias",
+    "model.visual.blocks.0.attn.proj.weight",
+    "model.visual.blocks.0.attn.qkv.bias",
+    "model.visual.blocks.0.attn.qkv.weight",
+    "model.visual.blocks.0.mlp.linear_fc1.bias",
+    "model.visual.blocks.0.mlp.linear_fc1.weight",
+    "model.visual.blocks.0.mlp.linear_fc2.bias",
+    "model.visual.blocks.0.mlp.linear_fc2.weight",
+    "model.visual.blocks.0.norm1.bias",
+    "model.visual.blocks.0.norm1.weight"
+  ],
+  "mtp_prefix_examples": [
+    "mtp.fc.weight",
+    "mtp.layers.0.input_layernorm.weight",
+    "mtp.layers.0.mlp.down_proj.weight",
+    "mtp.layers.0.mlp.gate_proj.weight",
+    "mtp.layers.0.mlp.up_proj.weight",
+    "mtp.layers.0.post_attention_layernorm.weight",
+    "mtp.layers.0.self_attn.k_norm.weight",
+    "mtp.layers.0.self_attn.k_proj.weight",
+    "mtp.layers.0.self_attn.o_proj.weight",
+    "mtp.layers.0.self_attn.q_norm.weight"
+  ],
+  "model_load": {
+    "class": "Qwen3_5ForCausalLM",
+    "root_model_class": "Qwen3_5TextModel",
+    "root_children": [
+      "embed_tokens",
+      "layers",
+      "norm",
+      "rotary_emb"
+    ],
+    "has_language_model": true,
+    "language_module_prefix": "model",
+    "language_model_class": "Qwen3_5TextModel",
+    "language_model_children": [
+      "embed_tokens",
+      "layers",
+      "norm",
+      "rotary_emb"
+    ]
+  },
+  "layer_checks": [
+    {
+      "layer_idx": 0,
+      "class": "Qwen3_5DecoderLayer",
+      "children": [
+        "linear_attn",
+        "mlp",
+        "input_layernorm",
+        "post_attention_layernorm"
+      ],
+      "checkpoint_prefix": "model.language_model.layers.0.",
+      "module_prefix": "model",
+      "state_suffix_count": 14,
+      "checkpoint_suffix_count": 14,
+      "common_suffix_count": 14,
+      "missing_in_module": [],
+      "missing_in_checkpoint": [],
+      "shape_mismatches": [],
+      "sample_state_suffixes": [
+        "input_layernorm.weight",
+        "linear_attn.A_log",
+        "linear_attn.conv1d.weight",
+        "linear_attn.dt_bias",
+        "linear_attn.in_proj_a.weight",
+        "linear_attn.in_proj_b.weight",
+        "linear_attn.in_proj_qkv.weight",
+        "linear_attn.in_proj_z.weight",
+        "linear_attn.norm.weight",
+        "linear_attn.out_proj.weight",
+        "mlp.down_proj.weight",
+        "mlp.gate_proj.weight",
+        "mlp.up_proj.weight",
+        "post_attention_layernorm.weight"
+      ],
+      "sample_checkpoint_suffixes": [
+        "input_layernorm.weight",
+        "linear_attn.A_log",
+        "linear_attn.conv1d.weight",
+        "linear_attn.dt_bias",
+        "linear_attn.in_proj_a.weight",
+        "linear_attn.in_proj_b.weight",
+        "linear_attn.in_proj_qkv.weight",
+        "linear_attn.in_proj_z.weight",
+        "linear_attn.norm.weight",
+        "linear_attn.out_proj.weight",
+        "mlp.down_proj.weight",
+        "mlp.gate_proj.weight",
+        "mlp.up_proj.weight",
+        "post_attention_layernorm.weight"
+      ],
+      "sample_shapes": {
+        "input_layernorm.weight": {
+          "module": [
+            4096
+          ],
+          "checkpoint": [
+            4096
+          ]
+        },
+        "linear_attn.A_log": {
+          "module": [
+            32
+          ],
+          "checkpoint": [
+            32
+          ]
+        },
+        "linear_attn.conv1d.weight": {
+          "module": [
+            8192,
+            1,
+            4
+          ],
+          "checkpoint": [
+            8192,
+            1,
+            4
+          ]
+        },
+        "linear_attn.dt_bias": {
+          "module": [
+            32
+          ],
+          "checkpoint": [
+            32
+          ]
+        },
+        "linear_attn.in_proj_a.weight": {
+          "module": [
+            32,
+            4096
+          ],
+          "checkpoint": [
+            32,
+            4096
+          ]
+        },
+        "linear_attn.in_proj_b.weight": {
+          "module": [
+            32,
+            4096
+          ],
+          "checkpoint": [
+            32,
+            4096
+          ]
+        },
+        "linear_attn.in_proj_qkv.weight": {
+          "module": [
+            8192,
+            4096
+          ],
+          "checkpoint": [
+            8192,
+            4096
+          ]
+        },
+        "linear_attn.in_proj_z.weight": {
+          "module": [
+            4096,
+            4096
+          ],
+          "checkpoint": [
+            4096,
+            4096
+          ]
+        },
+        "linear_attn.norm.weight": {
+          "module": [
+            128
+          ],
+          "checkpoint": [
+            128
+          ]
+        },
+        "linear_attn.out_proj.weight": {
+          "module": [
+            4096,
+            4096
+          ],
+          "checkpoint": [
+            4096,
+            4096
+          ]
+        },
+        "mlp.down_proj.weight": {
+          "module": [
+            4096,
+            12288
+          ],
+          "checkpoint": [
+            4096,
+            12288
+          ]
+        },
+        "mlp.gate_proj.weight": {
+          "module": [
+            12288,
+            4096
+          ],
+          "checkpoint": [
+            12288,
+            4096
+          ]
+        }
+      }
+    },
+    {
+      "layer_idx": 3,
+      "class": "Qwen3_5DecoderLayer",
+      "children": [
+        "self_attn",
+        "mlp",
+        "input_layernorm",
+        "post_attention_layernorm"
+      ],
+      "checkpoint_prefix": "model.language_model.layers.3.",
+      "module_prefix": "model",
+      "state_suffix_count": 11,
+      "checkpoint_suffix_count": 11,
+      "common_suffix_count": 11,
+      "missing_in_module": [],
+      "missing_in_checkpoint": [],
+      "shape_mismatches": [],
+      "sample_state_suffixes": [
+        "input_layernorm.weight",
+        "mlp.down_proj.weight",
+        "mlp.gate_proj.weight",
+        "mlp.up_proj.weight",
+        "post_attention_layernorm.weight",
+        "self_attn.k_norm.weight",
+        "self_attn.k_proj.weight",
+        "self_attn.o_proj.weight",
+        "self_attn.q_norm.weight",
+        "self_attn.q_proj.weight",
+        "self_attn.v_proj.weight"
+      ],
+      "sample_checkpoint_suffixes": [
+        "input_layernorm.weight",
+        "mlp.down_proj.weight",
+        "mlp.gate_proj.weight",
+        "mlp.up_proj.weight",
+        "post_attention_layernorm.weight",
+        "self_attn.k_norm.weight",
+        "self_attn.k_proj.weight",
+        "self_attn.o_proj.weight",
+        "self_attn.q_norm.weight",
+        "self_attn.q_proj.weight",
+        "self_attn.v_proj.weight"
+      ],
+      "sample_shapes": {
+        "input_layernorm.weight": {
+          "module": [
+            4096
+          ],
+          "checkpoint": [
+            4096
+          ]
+        },
+        "mlp.down_proj.weight": {
+          "module": [
+            4096,
+            12288
+          ],
+          "checkpoint": [
+            4096,
+            12288
+          ]
+        },
+        "mlp.gate_proj.weight": {
+          "module": [
+            12288,
+            4096
+          ],
+          "checkpoint": [
+            12288,
+            4096
+          ]
+        },
+        "mlp.up_proj.weight": {
+          "module": [
+            12288,
+            4096
+          ],
+          "checkpoint": [
+            12288,
+            4096
+          ]
+        },
+        "post_attention_layernorm.weight": {
+          "module": [
+            4096
+          ],
+          "checkpoint": [
+            4096
+          ]
+        },
+        "self_attn.k_norm.weight": {
+          "module": [
+            256
+          ],
+          "checkpoint": [
+            256
+          ]
+        },
+        "self_attn.k_proj.weight": {
+          "module": [
+            1024,
+            4096
+          ],
+          "checkpoint": [
+            1024,
+            4096
+          ]
+        },
+        "self_attn.o_proj.weight": {
+          "module": [
+            4096,
+            4096
+          ],
+          "checkpoint": [
+            4096,
+            4096
+          ]
+        },
+        "self_attn.q_norm.weight": {
+          "module": [
+            256
+          ],
+          "checkpoint": [
+            256
+          ]
+        },
+        "self_attn.q_proj.weight": {
+          "module": [
+            8192,
+            4096
+          ],
+          "checkpoint": [
+            8192,
+            4096
+          ]
+        },
+        "self_attn.v_proj.weight": {
+          "module": [
+            1024,
+            4096
+          ],
+          "checkpoint": [
+            1024,
+            4096
+          ]
+        }
+      }
+    }
+  ],
+  "embedding_key_check": {
+    "module_has_embed_tokens": true,
+    "checkpoint_has_language_embed": true,
+    "checkpoint_has_qwen2_style_embed": false,
+    "checkpoint_has_language_norm": true,
+    "checkpoint_has_qwen2_style_norm": false,
+    "checkpoint_has_lm_head": true
+  },
+  "pp_text_topology_suggestion": {
+    "input_layer_idx": 0,
+    "decoder_layer_range": [
+      1,
+      32
+    ],
+    "output_layer_idx": 33,
+    "scope": "text-only language_model unless exporter explicitly passes through visual/MTP tensors"
+  },
+  "preflight_summary": {
+    "status": "PASS",
+    "failures": [],
+    "warnings": [],
+    "exporter_policy_required": "choose text-only config rewrite or full conditional-generation pass-through for model.visual.* and mtp.* tensors"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "tasks": 1,
+  "passed": 1,
+  "patch_parse_failures": 0,
+  "artifact_failures": {},
+  "by_family": {
+    "debug_fix": {
+      "tasks": 1,
+      "passed": 1
+    }
+  },
+  "prompt_tokens": {
+    "min": 342,
+    "p50": 342,
+    "p90": 342,
+    "max": 342
+  },
+  "generated_tokens": {
+    "min": 304,
+    "p50": 304,
+    "p90": 304,
+    "max": 304
+  },
+  "think_tokenish": {
+    "min": 91,
+    "p50": 91,
+    "p90": 91,
+    "max": 91
+  },
+  "answer_tokenish": {
+    "min": 92,
+    "p50": 92,
+    "p90": 92,
+    "max": 92
+  }
+}

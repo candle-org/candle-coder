@@ -1,0 +1,25 @@
+{
+  "input": "data/processed/qwen_sft_reasoning_eval_full.jsonl",
+  "output": "data/processed/qwen_sft_reasoning_eval_full.artifact_clean.jsonl",
+  "rejects": "data/processed/qwen_sft_reasoning_eval_full.artifact_rejects.jsonl",
+  "total": 200,
+  "kept": 179,
+  "rejected": 21,
+  "flags": {
+    "missing_think": 45,
+    "multi_assistant": 21,
+    "multi_think": 21,
+    "role_literal": 1
+  },
+  "reject_reasons": {
+    "multi_assistant": 21,
+    "multi_think": 21,
+    "role_literal": 1
+  },
+  "examples": {
+    "missing_think": "opus_trace_reasoning_sample-003542",
+    "multi_assistant": "opus_trace_reasoning_sample-002322",
+    "multi_think": "opus_trace_reasoning_sample-002322",
+    "role_literal": "opus_trace_reasoning_sample-002836"
+  }
+}

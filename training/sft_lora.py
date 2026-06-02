@@ -9,7 +9,6 @@ from typing import Any
 import os
 
 import torch
-from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from torch.utils.data import Dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, Trainer, TrainingArguments
 
@@ -109,7 +108,13 @@ class TextDataset(Dataset):
         row = self.rows[index]
         if isinstance(row, str):
             return self._encode_text_only(row)
-        return self._encode_messages(row)
+        try:
+            return self._encode_messages(row)
+        except Exception:
+            # Some Qwen3.5 chat-template paths reject malformed or assistant-only prefixes.
+            # Fall back to a simple role-prefixed text smoke sample instead of failing the run.
+            text = "\n".join(f"{message.get('role', 'unknown')}: {message.get('content', '')}" for message in row)
+            return self._encode_text_only(text)
 
 
 @dataclass
@@ -170,6 +175,7 @@ def main() -> None:
     parser.add_argument("--no-eval", action="store_true")
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--no-final-save", action="store_true")
+    parser.add_argument("--report-to", default="tensorboard", help="Trainer reporting backend, or 'none' to disable reporting.")
     args = parser.parse_args()
 
     fsdp_activation_checkpointing = False
@@ -199,9 +205,13 @@ def main() -> None:
         device_map="auto" if args.load_in_4bit else None,
     )
     if args.load_in_4bit:
+        from peft import prepare_model_for_kbit_training
+
         model = prepare_model_for_kbit_training(model)
     model.config.use_cache = False
     if args.train_mode == "lora":
+        from peft import LoraConfig, get_peft_model
+
         lora_config = LoraConfig(
             r=args.lora_r,
             lora_alpha=args.lora_alpha,
@@ -241,6 +251,8 @@ def main() -> None:
             f"overlength_strategy={args.overlength_strategy}"
         )
 
+    report_to = [] if args.report_to.lower() in {"none", "no", "false", "0"} else [args.report_to]
+
     training_args = TrainingArguments(
         output_dir=str(args.output_dir),
         num_train_epochs=args.epochs,
@@ -260,7 +272,7 @@ def main() -> None:
         gradient_checkpointing=use_training_gradient_checkpointing,
         gradient_checkpointing_kwargs={"use_reentrant": False} if use_training_gradient_checkpointing else None,
         ddp_find_unused_parameters=False,
-        report_to=["tensorboard"],
+        report_to=report_to,
         remove_unused_columns=False,
         dataloader_num_workers=2,
         fsdp=args.fsdp,

@@ -1,0 +1,28 @@
+{
+  "input": "data/processed/qwen_sft_reasoning_train_full.jsonl",
+  "output": "data/processed/qwen_sft_reasoning_train_full.artifact_clean.jsonl",
+  "rejects": "data/processed/qwen_sft_reasoning_train_full.artifact_rejects.jsonl",
+  "total": 3793,
+  "kept": 3476,
+  "rejected": 317,
+  "flags": {
+    "assistant_literal": 1,
+    "missing_think": 953,
+    "multi_assistant": 306,
+    "multi_think": 306,
+    "role_literal": 22
+  },
+  "reject_reasons": {
+    "assistant_literal": 1,
+    "multi_assistant": 306,
+    "multi_think": 306,
+    "role_literal": 22
+  },
+  "examples": {
+    "assistant_literal": "de34de6bbf52ac6a509376b0661752b8",
+    "missing_think": "opus_trace_reasoning_sample-003601",
+    "multi_assistant": "opus_trace_reasoning_sample-002394",
+    "multi_think": "opus_trace_reasoning_sample-002394",
+    "role_literal": "opus_trace_reasoning_sample-002445"
+  }
+}
