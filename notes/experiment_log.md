@@ -2093,3 +2093,634 @@ bash -n training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
 ```
 
 Interpretation: Qwen3.5-4B is the first Qwen3.5 candidate in this repo that completed a 4096-context, full-model, Adam-style FSDP2 stability smoke for 20 optimizer steps on 8x24GB without CPU offload and without FSDP activation checkpointing. It still uses most of the 24GB cards on long samples (~21.8GB peak observed), so there is limited headroom for larger batch size or much longer packed sequences under this exact config. However, compared with 9B, the 4B model appears to make 4096-context full-model SFT practically viable on the current machine. Next recommended validation is a small native Trainer/FSDP save/load smoke, then a longer real training run at 4096 with periodic saves.
+
+4096 / 1-step save+load smoke:
+
+```text
+- command (sft_full.py directly, since the launcher hardcodes --no-save):
+  conda run -n slm-coder-qwen35 python -m torch.distributed.run --nproc_per_node 8 \
+    training/sft_full.py --model checkpoints/Qwen3.5-4B \
+    --train-file data/processed/qwen_sft_reasoning_train_full.jsonl \
+    --output-dir outputs/qwen35_4b_text_full_fsdp2_4096_step1_save_smoke \
+    --max-length 4096 --overlength-strategy drop --epochs 1 --max-steps 1 \
+    --learning-rate 1e-6 --per-device-train-batch-size 1 --gradient-accumulation-steps 1 \
+    --logging-steps 1 --save-steps 1 --bf16 \
+    --fsdp "full_shard auto_wrap" --fsdp-config training/configs/fsdp2_qwen35_text.json \
+    --report-to none --no-eval
+- log: logs/qwen35_4b_text_full_fsdp2_4096_step1_save_smoke.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_4096_step1_save_smoke_gpu.csv
+- train rows: kept=3762 total=3793 dropped_overlength=31
+- completed 1/1 optimizer step, loss=1.105, grad_norm=4.219
+- periodic save (--save-steps 1) wrote a COMPLETE, self-contained HF checkpoint at
+  outputs/qwen35_4b_text_full_fsdp2_4096_step1_save_smoke/checkpoint-1/:
+    config.json (1985 B), generation_config.json, chat_template.jinja, tokenizer*,
+    model.safetensors (9,682,956,896 B, single shard -> no index.json),
+    pytorch_model_fsdp.bin (~9.68 GB), optimizer.bin (~16.8 GB),
+    rng_state_0..7.pth, scheduler.pt, trainer_state.json, training_args.bin
+```
+
+Save-step note (IMPORTANT): the periodic `checkpoint-1/` save succeeded, but the
+subsequent final `trainer.save_model(output_dir/"final")` DEADLOCKED. Symptom: after
+writing the tokenizer files into `final/`, a single COALESCED all-gather
+(SeqNum=1925, NumelOut = 8 x NumelIn) hung for the full 1,800,000 ms NCCL watchdog
+window; only GPU0 stayed at 100% util while GPU1-7 went idle, then rank0 took the whole
+process group down with SIGABRT (signal 6) at 23:02. The training step and the periodic
+sharded->consolidated save are both fine; only the redundant trailing full-state-dict
+save under this transformers/torch FSDP2 build hangs. For 4B FSDP2 going forward, rely on
+`--save-steps` periodic checkpoints and run with `--no-final-save` (the launcher already
+hardcodes `--no-final-save`); do not depend on the extra `final/` save until this
+save_model-at-shutdown hang is root-caused.
+
+Load verification (single-GPU, read-only, /tmp/verify_ckpt_load.py on checkpoint-1/):
+
+```text
+- AutoModelForCausalLM.from_pretrained(checkpoint-1, dtype=bfloat16, trust_remote_code=True, attn_implementation="sdpa")
+- arch=Qwen3_5ForCausalLM, dtype=torch.bfloat16, nparams=4,205,751,296 (matches base 4B exactly)
+- 427 weight tensors loaded, no missing / no extra; load_s ~= 48-51s
+- forward on a chat-templated prompt: logits_shape=(1, 22, 248320), all finite, range [-14.81, 31.62]
+- greedy generate(max_new_tokens=40): produced coherent English text
+- RESULT: OK -- FSDP2-produced checkpoint loads and generates correctly
+```
+
+Conclusion: the 4B/4096 FSDP2 save->load round trip is validated via the periodic
+`checkpoint-1/` artifact. FSDP2 produces a standard single-file HF checkpoint that
+`from_pretrained` loads with zero parameter mismatch and correct generation behavior. The
+only caveat is the trailing `final/` `save_model` hang above, which is avoidable.
+
+## 2026-06-02 Qwen3.5-4B long-context exact-length probe
+
+Motivation: after 4096-context stability and save/load passed, inspect whether 8192+
+exact-length full-model FSDP2 training is actually feasible on 8xRTX 4090 / 24GB. The
+existing real-data 8192 run completed 20 steps, but dynamic padding means the per-rank
+sequence lengths are not guaranteed to be exactly 8192 every step. Synthetic one-row probe
+files provide exact token-length samples.
+
+Important loss-path diagnosis before the probe:
+
+```text
+- env: torch=2.8.0+cu128, transformers=5.10.0.dev0, accelerate=1.13.0
+- packages not installed: liger_kernel, cut_cross_entropy, flash_attn
+- training/sft_full.py passes labels into AutoModelForCausalLM and uses the HF model loss
+- transformers.loss.loss_utils.ForCausalLMLoss does logits = logits.float(), flattens
+  [batch * seq, vocab], then calls nn.functional.cross_entropy
+- Qwen3.5-4B vocab_size=248,320, so fp32 logits/loss memory alone is roughly:
+  8192 -> 7.6 GiB, 16384 -> 15.2 GiB, 32768 -> 30.3 GiB,
+  131072 -> 121 GiB, 262144 -> 242 GiB per rank before activations/FSDP peaks
+```
+
+Synthetic 8192 exact-length probe:
+
+```text
+- command:
+  MODEL=checkpoints/Qwen3.5-4B \
+  TRAIN_FILE=data/processed/long_context_probe/qwen35_4b_text_8192.jsonl \
+  OUTPUT_DIR=outputs/qwen35_4b_text_full_fsdp2_lc8192_probe3 \
+  MAX_LENGTH=8192 MAX_STEPS=3 \
+  FSDP_CONFIG=training/configs/fsdp2_qwen35_text.json \
+  OVERLENGTH_STRATEGY=error REPORT_TO=none \
+  MONITOR_GPU=1 MONITOR_INTERVAL=1 \
+  MONITOR_LOG=logs/qwen35_4b_text_full_fsdp2_lc8192_probe3_gpu.csv \
+  timeout 30m bash training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh \
+    2>&1 | tee logs/qwen35_4b_text_full_fsdp2_lc8192_probe3_train.log
+- result: FAILED before completing step 1 (0/3), during loss/cross-entropy
+- data path confirmed on all ranks:
+  train rows: kept=1 total=1 dropped_overlength=0 max_length=8192 overlength_strategy=error
+- failure stack:
+  transformers/models/qwen3_5/modeling_qwen3_5.py: loss = self.loss_function(...)
+  transformers/loss/loss_utils.py: ForCausalLMLoss -> fixed_cross_entropy
+  torch/nn/functional.py: cross_entropy
+  torch.OutOfMemoryError: Tried to allocate 7.58 GiB
+- representative rank state at OOM:
+  process already had ~15.95 GiB in use, ~15.19 GiB allocated by PyTorch;
+  several ranks reported only ~7.56 GiB free, not enough for the 7.58 GiB CE allocation
+- monitor peak memory:
+  g0=24073 MiB, g1=22984 MiB, g2=23704 MiB, g3=22804 MiB,
+  g4=23518 MiB, g5=24004 MiB, g6=23264 MiB, g7=22564 MiB
+```
+
+Interpretation: the exact-length 8192 probe confirms that the current HF full-logits CE
+path is the bottleneck. Real-data 8192 can complete because dynamic padding and sample
+length distribution do not force every rank to process a full 8192-token sequence at the
+same time, but an actual 8192-token training sample OOMs at the CE allocation. Therefore
+running 16384/32768/65536/131072/262144 under the same code path is not useful: 16k would
+need about twice the logits/loss memory and 32k+ is theoretically impossible on 24GB.
+
+Next requirement for any true 8k+/16k+/128k context training: add a memory-efficient
+loss path (Liger/cut-cross-entropy or a custom chunked lm_head + CE implementation) that
+avoids materializing `[batch, seq, vocab]` fp32 logits at once. After that, re-run 8192
+exact-length as the first correctness/memory comparison before attempting 16k or beyond.
+
+## 2026-06-03 Qwen3.5-4B chunked-loss long-context path
+
+Implemented an opt-in chunked causal-LM loss path in `training/sft_full.py` and launcher
+passthrough in `training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh`:
+
+```text
+- new CLI/env knobs: --loss-impl {hf,chunked}, --loss-chunk-tokens / LOSS_IMPL, LOSS_CHUNK_TOKENS
+- default remains LOSS_IMPL=hf for backward compatibility
+- chunked path patches the model's top-level forward before FSDP wrapping, so FSDP2 root
+  forward hooks still unshard parameters normally
+- labels path bypasses Qwen3_5ForCausalLM's full logits + HF ForCausalLMLoss
+- implementation calls base text model for final hidden states, then computes lm_head + CE
+  over sequence chunks (default 128 tokens), using reduction=sum and dividing by valid labels
+- no external dependency (no liger_kernel / cut_cross_entropy required for this milestone)
+```
+
+A first attempt using a custom Trainer that directly called `model.model(...)` failed under
+FSDP2 with `mixed torch.Tensor and DTensor`: it bypassed the model's top-level forward hook,
+so `embed_tokens.weight` remained a sharded DTensor while `input_ids` was a normal Tensor.
+The final implementation instead patches the top-level model forward and lets Trainer call
+`model(...)` as usual.
+
+Verification so far:
+
+```text
+Static checks:
+- conda run -n slm-coder-qwen35 python -m py_compile training/sft_full.py
+- bash -n training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+
+HF-loss regression, 512 / 1 step:
+- command: MODEL=checkpoints/Qwen3.5-4B MAX_LENGTH=512 MAX_STEPS=1 LOSS_IMPL=hf MONITOR_GPU=0 bash training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- log: logs/qwen35_4b_text_full_fsdp2_512_step1_hf_loss_regression.log
+- result: PASS, loss=0.9058, grad_norm=9, train_runtime=40.62s
+
+Chunked-loss smoke, 512 / 1 step:
+- command: MODEL=checkpoints/Qwen3.5-4B MAX_LENGTH=512 MAX_STEPS=1 LOSS_IMPL=chunked LOSS_CHUNK_TOKENS=128 MONITOR_GPU=0 bash training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- log: logs/qwen35_4b_text_full_fsdp2_512_step1_chunked_loss_smoke2.log
+- result: PASS, loss=1.01, grad_norm=12.31, train_runtime=40.8s
+- no ForCausalLMLoss / full-logits CE stack
+
+Exact synthetic 8192, chunked loss, 1 step:
+- command: TRAIN_FILE=data/processed/long_context_probe/qwen35_4b_text_8192.jsonl MAX_LENGTH=8192 MAX_STEPS=1 OVERLENGTH_STRATEGY=error LOSS_IMPL=chunked LOSS_CHUNK_TOKENS=128
+- log: logs/qwen35_4b_text_full_fsdp2_lc8192_chunked_probe1_train.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_lc8192_chunked_probe1_gpu.csv
+- result: PASS, completed 1 optimizer step where HF full-logits loss previously OOMed
+- train rows: kept=1 total=1 dropped_overlength=0 max_length=8192 overlength_strategy=error
+- loss=0.004486, grad_norm=0.2256, train_runtime=140.3s
+- per-GPU peak memory: g0=22101 MiB, g1..g7=18926 MiB
+- previous exact 8192 HF-loss run failed at CE allocation with peak g0=24073 MiB;
+  chunked loss removes the 7.58 GiB CE allocation spike and leaves ~2.4 GiB headroom on g0
+
+Exact synthetic 8192, chunked loss, 3 steps:
+- command: same as above with MAX_STEPS=3
+- log: logs/qwen35_4b_text_full_fsdp2_lc8192_chunked_probe3_train.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_lc8192_chunked_probe3_gpu.csv
+- result: PASS, completed 3/3 optimizer steps
+- losses: 0.004486, 0.004089, 0.003967
+- grad_norms: 0.2256, 0.1895, 0.1826
+- train_runtime=88.31s, train_loss=0.004181
+- per-GPU peak memory: g0=23733 MiB, g1..g7=20558 MiB
+```
+
+Exact synthetic 8192, chunked loss, 20 steps:
+
+```text
+- command: same as above with MAX_STEPS=20
+- log: logs/qwen35_4b_text_full_fsdp2_lc8192_chunked_probe20_train.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_lc8192_chunked_probe20_gpu.csv
+- result: PASS, completed 20/20 optimizer steps
+- losses: 0.004486, 0.004028, 0.003906, 0.003815, 0.003662, 0.003571, 0.003479,
+  0.003387, 0.003326, 0.003281, 0.003235, 0.003143, 0.003128, 0.003143,
+  0.003113, 0.003082, 0.003067, 0.003082, 0.003082, 0.003052
+- grad_norms steadily decreased from 0.2256 to ~0.1367
+- train_runtime=473.2s, train_samples_per_second=0.338, train_steps_per_second=0.042,
+  train_loss=0.003403
+- per-GPU peak memory: g0=23733 MiB, g1..g7=20558 MiB
+- no monotonic memory growth across the 20 steps; peak matched the earlier 3-step run
+```
+
+Exact synthetic 16384, chunked loss, one-step probes:
+
+```text
+- common settings: TRAIN_FILE=data/processed/long_context_probe/qwen35_4b_text_16384.jsonl,
+  MAX_LENGTH=16384, MAX_STEPS=1, OVERLENGTH_STRATEGY=error, LOSS_IMPL=chunked
+- all runs confirmed exact data path:
+  train rows: kept=1 total=1 dropped_overlength=0 max_length=16384 overlength_strategy=error
+
+LOSS_CHUNK_TOKENS=128:
+- log: logs/qwen35_4b_text_full_fsdp2_lc16384_chunked_probe1_train.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_lc16384_chunked_probe1_gpu.csv
+- result: FAIL in chunked lm_head/CE, not in HF ForCausalLMLoss
+- OOM: tried to allocate 122 MiB at lm_head(...).float(); GPU0 had only ~70 MiB free
+- peak memory: g0=24011 MiB, g1..g7=23380 MiB
+
+LOSS_CHUNK_TOKENS=64:
+- log: logs/qwen35_4b_text_full_fsdp2_lc16384_chunk64_probe1_train.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_lc16384_chunk64_probe1_gpu.csv
+- result: FAIL in chunked CE
+- OOM: tried to allocate 62 MiB; GPU0 had only ~30 MiB free
+- peak memory: g0=24051 MiB, g1..g7=23140 MiB
+
+LOSS_CHUNK_TOKENS=16:
+- log: logs/qwen35_4b_text_full_fsdp2_lc16384_chunk16_probe1_train.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_lc16384_chunk16_probe1_gpu.csv
+- result: FAIL in chunked CE
+- OOM: tried to allocate 16 MiB; GPU0 had only ~8 MiB free
+- peak memory: g0=24073 MiB, g1..g7=24068 MiB
+
+LOSS_CHUNK_TOKENS=8:
+- log: logs/qwen35_4b_text_full_fsdp2_lc16384_chunk8_probe1_train.log
+- GPU monitor: logs/qwen35_4b_text_full_fsdp2_lc16384_chunk8_probe1_gpu.csv
+- result: FAIL in chunked CE
+- OOM: tried to allocate 20 MiB; GPU0 had only ~8 MiB free
+- peak memory: g0=24073 MiB, g1..g7=24028 MiB
+```
+
+Interpretation: the first long-context milestone is achieved for exact 8192: full-model
+FSDP2 training no longer fails in HF full-logits CE when using `LOSS_IMPL=chunked`, and
+the 20-step exact-8192 stability run completed with stable memory. The CE bottleneck is
+removed for 8k.
+
+For exact 16k, however, even very small loss chunks cannot fit under the current FSDP2 +
+standard model gradient-checkpointing config. This is a different bottleneck than before:
+the huge full-logits allocation is gone, but the base 16k forward activations/FSDP peaks
+leave only single-digit MiB free on GPU0 before the chunked `lm_head + CE` allocation. The
+next phase should target activation/FSDP/attention memory (for example FSDP activation
+checkpointing experiments, alternative checkpointing granularity, CPU/offload as a
+feasibility probe, context/sequence parallel or attention changes) rather than further
+reducing CE chunk size.
+
+## Qwen3.5-4B exact 16k FSDP2 + full-attention CP8 training smoke
+
+Implemented a default-off long-context training path for the text-only Qwen3.5 FSDP2 trainer:
+
+```text
+trainer: training/sft_full.py
+long-context module: training/long_context_qwen35.py
+launcher: training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+env: slm-coder-qwen35
+model: checkpoints/Qwen3.5-4B
+parallelism: HF Trainer + FSDP2 full_shard + attention-only CP on Qwen3.5 full_attention layers
+CP backend: local_ulysses query-sharded wrapper
+CP size: 8
+patched full-attention layers: [3, 7, 11, 15, 19, 23, 27, 31]
+untouched layers: 24 linear_attention layers
+loss: chunked causal LM loss, later with checkpointed LM-head/CE chunks
+```
+
+Static validation:
+
+```text
+conda run -n slm-coder-qwen35 python -m py_compile training/sft_full.py training/long_context_qwen35.py
+bash -n training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+status: PASS
+```
+
+Short CP regression:
+
+```text
+log: logs/qwen35_4b_text_full_fsdp2_512_cp2_lossckpt_step1_train.log
+model: checkpoints/Qwen3.5-4B
+MAX_LENGTH=512
+NUM_GPUS=2
+LONG_CONTEXT_MODE=full_attn_cp
+CONTEXT_PARALLEL_SIZE=2
+LOSS_IMPL=chunked
+LOSS_CHUNK_TOKENS=16
+LOSS_CHECKPOINT_CHUNKS=1
+result: PASS
+loss=1.43
+grad_norm=36.5
+train_runtime=22.5s
+```
+
+Exact 16k failed controls without loss checkpointing:
+
+```text
+1) logs/qwen35_4b_text_full_fsdp2_lc16384_cp8_step1_train.log
+   LOSS_CHUNK_TOKENS=64
+   result: FAIL before first trainer metric
+   failure: rank0 CUDA OOM in chunked_causal_lm_loss -> F.cross_entropy
+   requested allocation: 62 MiB
+   GPU peaks MiB: [24075, 23164, 23164, 23164, 23164, 23164, 23164, 23164]
+
+2) logs/qwen35_4b_text_full_fsdp2_lc16384_cp8_lc16_step1_train.log
+   LOSS_CHUNK_TOKENS=16
+   result: FAIL before first trainer metric
+   failure: rank0 CUDA OOM in chunked_causal_lm_loss -> F.cross_entropy
+   requested allocation: 16 MiB
+   GPU peaks MiB: [24077, 22884, 22884, 22884, 22884, 22884, 22884, 22944]
+
+3) logs/qwen35_4b_text_full_fsdp2_lc16384_cp8_lc4_step1_train.log
+   LOSS_CHUNK_TOKENS=4
+   result: FAIL before first trainer metric
+   failure: rank0 CUDA OOM in chunked_causal_lm_loss -> F.cross_entropy
+   requested allocation: 20 MiB
+   GPU peaks MiB: [24077, 24052, 24052, 24052, 24052, 24052, 24052, 24052]
+```
+
+Interpretation of failed controls: reducing `LOSS_CHUNK_TOKENS` alone was not enough. Although logits were computed in small chunks, autograd still retained each LM-head/CE chunk's backward graph across the sequence, and exact 16k saturated memory during loss computation.
+
+Checkpointed chunked-loss change:
+
+```text
+training/sft_full.py
+- added --loss-checkpoint-chunks
+- checkpoint() wraps each chunked LM-head + cross-entropy block
+- backward recomputes per-chunk logits/CE instead of retaining the full per-chunk loss graph
+
+training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- added LOSS_CHECKPOINT_CHUNKS=1 passthrough to --loss-checkpoint-chunks
+```
+
+Exact 16k success with CP8 + checkpointed chunked loss:
+
+```text
+1-step probe:
+log: logs/qwen35_4b_text_full_fsdp2_lc16384_cp8_lossckpt_step1_train.log
+gpu log: logs/qwen35_4b_text_full_fsdp2_lc16384_cp8_lossckpt_step1_gpu.csv
+train file: data/processed/long_context_probe/qwen35_4b_text_16384.jsonl
+MAX_LENGTH=16384
+MAX_STEPS=1
+OVERLENGTH_STRATEGY=error
+LONG_CONTEXT_MODE=full_attn_cp
+CONTEXT_PARALLEL_SIZE=8
+LOSS_IMPL=chunked
+LOSS_CHUNK_TOKENS=16
+LOSS_CHECKPOINT_CHUNKS=1
+result: PASS
+train rows: kept=1 total=1 dropped_overlength=0
+loss=0.00235
+grad_norm=0.1299
+train_runtime=155.3s
+GPU peaks MiB: [17157, 13982, 13982, 13982, 13982, 13982, 13982, 13982]
+```
+
+```text
+3-step stability probe:
+log: logs/qwen35_4b_text_full_fsdp2_lc16384_cp8_lossckpt_step3_train.log
+gpu log: logs/qwen35_4b_text_full_fsdp2_lc16384_cp8_lossckpt_step3_gpu.csv
+same data/config as the 1-step probe, with MAX_STEPS=3
+result: PASS
+train rows: kept=1 total=1 dropped_overlength=0
+losses: 0.00235 -> 0.002121 -> 0.00206
+grad_norms: 0.1299 -> 0.105 -> 0.1001
+train_loss=0.002177
+train_runtime=132.3s
+GPU peaks MiB: [18751, 15576, 15576, 15576, 15576, 15576, 15576, 15576]
+```
+
+Conclusion: exact 16k full-model Qwen3.5-4B training now has a passing memory-feasibility smoke on 8 x RTX 4090 using FSDP2 + attention-only CP8 + checkpointed chunked loss. The original 16k failure was not a CP/FSDP process-group conflict; it was a loss-stage memory peak.
+
+Important caveats before treating this as a real training path:
+
+```text
+- This is a smoke/memory feasibility result, not a validated correctness result.
+- The current CP wrapper broadcasts each CP group's source-rank batch to other ranks; this is acceptable for one-row feasibility probes but changes data-parallel semantics for real multi-sample training.
+- CP numeric equivalence to the original full-attention implementation has not been implemented/validated yet, even though --context-parallel-validate-numerics exists as a flag.
+- Checkpointed LM-head/CE loss passed real multi-rank short probes, but long-run FSDP recompute safety should still be stress-tested.
+- Current chunked-loss normalization is local-microbatch token normalization; gradient accumulation with uneven valid-token counts is not yet equivalent to HF's token-count weighting.
+- CP only shards full_attention query computation. Linear-attention layers, MLPs, residual activations, and most model flow still see full sequence length.
+```
+
+## Qwen3.5-4B CP8 long-context training length sweep (16k/32k/64k/128k)
+
+Goal: find the current full-model training context ceiling on 8 x RTX 4090 with the attention-only CP path, and identify the true memory bottleneck beyond 16k.
+
+Fixed config across the sweep:
+
+```text
+model: checkpoints/Qwen3.5-4B
+trainer: training/sft_full.py, HF Trainer + FSDP2 full_shard
+FSDP config: training/configs/fsdp2_qwen35_text.json (activation_checkpointing=false; trainer uses non-reentrant gradient checkpointing)
+LONG_CONTEXT_MODE=full_attn_cp
+CONTEXT_PARALLEL_SIZE=8
+CONTEXT_PARALLEL_BACKEND=local_ulysses
+LOSS_IMPL=chunked
+LOSS_CHUNK_TOKENS=16
+LOSS_CHECKPOINT_CHUNKS=1
+OVERLENGTH_STRATEGY=error
+MAX_STEPS=1
+per-device batch=1, grad-accum=1
+patched full_attention layers: [3, 7, 11, 15, 19, 23, 27, 31]
+data: data/processed/long_context_probe/qwen35_4b_text_<LEN>.jsonl (one exact-length row)
+```
+
+Results:
+
+```text
+16k: PASS  loss=0.00235   grad_norm=0.1299  runtime=155.3s  peaks MiB=[17157,13982,13982,13982,13982,13982,13982,13982]
+32k: PASS  loss=0.001282  grad_norm=0.08105 runtime=173.6s  peaks MiB=[23817,20642,20642,20642,20642,20642,20642,20642]
+64k: FAIL (first forward OOM)   peaks MiB=[23899,22266,22266,22266,22266,22266,22266,22266]
+128k: FAIL (first forward OOM)  peaks MiB=[23601,24068,24068,24068,24068,24068,24068,24068]
+```
+
+Failure sites (both failures are in Qwen3.5 linear_attention / FLA gated-delta-rule, in the first forward pass, NOT in full-attention CP and NOT in the chunked loss):
+
+```text
+64k:
+  fla/ops/gated_delta_rule/chunk.py:107  o = torch.empty_like(v)
+  CUDA OOM: tried to allocate 512 MiB; GPU0 had ~324 MiB free; process ~20.09 GiB in use
+
+128k:
+  fla/ops/common/chunk_delta_h.py:697  v_new = torch.empty_like(u) if save_new_value else None
+  CUDA OOM: tried to allocate 1024 MiB; GPU0 had ~780 MiB free; process ~19.64 GiB in use
+```
+
+GPU0 vs GPU1-7 imbalance: GPU0 peaks higher on the passing runs (it holds the source-rank batch and the LM-head/loss work), while GPU1-7 peaks rise faster with length and overtake GPU0 at 128k.
+
+Interpretation:
+
+```text
+- Attention-only CP8 raised the trainable ceiling from "16k only with loss checkpointing" to a clean 16k and 32k pass.
+- The 32k pass is close to the limit: GPU0 peak 23.8 GiB.
+- 64k and 128k both fail in the first forward inside FLA chunked gated-delta-rule, allocating full-sequence value/state tensors (o / v_new) per rank.
+- This is expected: the current CP only shards full_attention query computation and gathers back full sequence. The 24 linear_attention layers, the MLPs, the residual stream, and the FLA state/value tensors still run at full local sequence length on every rank.
+- Therefore the dominant >32k bottleneck is the linear_attention/FLA path and full-sequence activations, not full-attention and not the loss head.
+```
+
+Decision / next architectural step:
+
+```text
+- Do NOT keep tuning chunked loss or full-attention-only CP to chase 64k/128k; the traces prove those are not the >32k bottleneck.
+- The current trainable ceiling for Qwen3.5-4B full-model on 8 x 4090 with this stack is exact 32k (one-row probe).
+- To go beyond 32k training, the next work must reduce full-sequence cost in the linear_attention/FLA path and other full-sequence activations, e.g.:
+  1) sequence/context partitioning or streaming for Qwen3.5 linear_attention (gated-delta-rule), not just full_attention;
+  2) avoiding full-sequence materialization of FLA value/state tensors per rank;
+  3) or moving to whole-model sequence parallelism / a framework with production context parallelism if 64k+ full-model training is required.
+- Long-context inference (separate from training) already reaches ~128k-144k on 8 x 4090 via FLA fast path + device_map=auto; that does not transfer to training because training also stores activations and optimizer state.
+```
+
+
+## Qwen3.5-4B linear_attention / FLA streaming training prototype
+
+Implemented an opt-in streaming path for Qwen3.5 `linear_attention` / FLA gated-delta-rule in the existing HF Trainer + FSDP2 stack.
+
+Code changes:
+
+```text
+training/long_context_qwen35.py
+- added patch_qwen35_linear_attention_for_streaming(...)
+- patches all Qwen3.5 decoder layers whose layer_type == "linear_attention"
+- keeps cached decode / packed-varlen paths on the original upstream forward
+- training path streams the sequence in segment_tokens chunks
+- carries FLA recurrent state across chunks via initial_state/output_final_state
+- streams in_proj_qkv + causal depthwise conv with a differentiable conv context of kernel_size-1 tokens
+- computes in_proj_a / in_proj_b / in_proj_z, FLA chunk, gated RMSNorm, and out_proj per segment
+- does not detach recurrent or conv context state, so gradients can flow across segment boundaries
+- requires segment_tokens % 64 == 0 to align with FLA's fixed chunk size and avoid inserting virtual padding between real tokens
+
+training/sft_full.py
+- --long-context-mode now supports: none, full_attn_cp, linear_stream, hybrid_cp_stream
+- added --linear-attention-stream-segment-tokens
+- added --linear-attention-stream-debug
+
+training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- added LINEAR_ATTENTION_STREAM_SEGMENT_TOKENS
+- added LINEAR_ATTENTION_STREAM_DEBUG
+```
+
+Correctness / sanity checks:
+
+```text
+Static:
+- conda run -n slm-coder-qwen35 python -m py_compile training/long_context_qwen35.py training/sft_full.py
+- bash -n training/run_qwen35_9b_text_full_fsdp2_8gpu_smoke.sh
+- status: PASS
+
+Single-layer CUDA numerical comparison against upstream Qwen3.5 GatedDeltaNet:
+- config: tiny Qwen3.5 linear_attention layer, hidden=64, seq=384, bf16, cuda:0
+- streaming segment_tokens=128
+- forward_max_abs_diff=0.00390625
+- forward_mean_abs_diff=0.0002012
+- loss_diff=4.56e-7
+- input_grad_max_abs_diff=1.91e-6
+- input_grad_mean_abs_diff=5.17e-8
+- finite forward and backward: True
+
+Interpretation: differences are small bf16/chunk-order differences from segmenting the recurrent kernel; gradients propagate through segment boundaries.
+```
+
+Short/full training smokes:
+
+```text
+8k regression after conv+FLA streaming refactor:
+- command shape:
+  MODEL=checkpoints/Qwen3.5-4B
+  TRAIN_FILE=data/processed/long_context_probe/qwen35_4b_text_8192.jsonl
+  MAX_LENGTH=8192 MAX_STEPS=1 OVERLENGTH_STRATEGY=error
+  LOSS_IMPL=chunked LOSS_CHUNK_TOKENS=128 LOSS_CHECKPOINT_CHUNKS=1
+  LONG_CONTEXT_MODE=linear_stream
+  LINEAR_ATTENTION_STREAM_SEGMENT_TOKENS=1024
+- result: PASS
+- loss=0.004517, grad_norm=0.2236
+- train_runtime=41.77s
+
+32k exact-length regression:
+- command shape:
+  MODEL=checkpoints/Qwen3.5-4B
+  TRAIN_FILE=data/processed/long_context_probe/qwen35_4b_text_32768.jsonl
+  MAX_LENGTH=32768 MAX_STEPS=1 OVERLENGTH_STRATEGY=error
+  LOSS_IMPL=chunked LOSS_CHUNK_TOKENS=32 LOSS_CHECKPOINT_CHUNKS=1
+  LONG_CONTEXT_MODE=linear_stream
+  LINEAR_ATTENTION_STREAM_SEGMENT_TOKENS=1024
+- gpu log: logs/qwen35_4b_linear_stream_32768_gpu.csv
+- result: PASS
+- loss=0.001305, grad_norm=0.08789
+- train_runtime=91.42s
+- peak GPU memory MiB: [23667, 20492, 20492, 20492, 20492, 20492, 20492, 20492]
+```
+
+Longer probes and changed bottleneck:
+
+```text
+48k probe:
+- command used the 64k probe row truncated to MAX_LENGTH=49152
+- LONG_CONTEXT_MODE=linear_stream, LINEAR_ATTENTION_STREAM_SEGMENT_TOKENS=1024
+- gpu log: logs/qwen35_4b_linear_stream_49152_gpu.csv
+- result: FAIL during backward/recompute, not in FLA
+- failure stack: transformers/models/qwen3_5/modeling_qwen3_5.py:807 hidden_states = self.mlp(hidden_states)
+- exact allocation site: Qwen3_5MLP.forward line 733, self.up_proj(x)
+- OOM allocation: 864 MiB
+- peak GPU memory MiB: [24063, 24068, 23928, 23928, 23328, 23928, 23928, 23928]
+
+64k probe:
+- command used exact 65536 row
+- LONG_CONTEXT_MODE=linear_stream, LINEAR_ATTENTION_STREAM_SEGMENT_TOKENS=1024
+- gpu log: logs/qwen35_4b_linear_stream_65536_probe2_gpu.csv
+- result: FAIL during backward/recompute, not in FLA
+- failure stack: transformers/models/qwen3_5/modeling_qwen3_5.py:806 hidden_states = self.post_attention_layernorm(hidden_states)
+- exact allocation site: Qwen3_5RMSNorm.forward line 750, output = output * (1.0 + self.weight.float())
+- OOM allocation: 640 MiB
+- the allocation size equals 65536 tokens * hidden_size 2560 * fp32 bytes ~= 640 MiB, i.e. a generic full-sequence fp32 activation
+- peak GPU memory MiB: [23883, 23768, 23988, 24008, 23928, 23748, 23928, 23928]
+
+64k hybrid_cp_stream probe:
+- LONG_CONTEXT_MODE=hybrid_cp_stream
+- CONTEXT_PARALLEL_SIZE=8
+- LINEAR_ATTENTION_STREAM_SEGMENT_TOKENS=2048
+- gpu log: logs/qwen35_4b_hybrid_cp_stream_65536_gpu.csv
+- result: FAIL during full-attention wrapper recompute, not in FLA
+- failure stack: training/long_context_qwen35.py:406 query_states = self.attention.q_norm(...)
+- OOM allocation: 1024 MiB
+- reason: current local_ulysses full-attention wrapper still computes full-sequence q_proj/k_proj/v_proj and q_norm/k_norm before slicing query rows; it only shards SDPA query work, not full QKV/norm activations
+- peak GPU memory MiB: [23907, 23734, 23734, 23734, 23734, 23734, 23734, 23734]
+```
+
+Interpretation:
+
+```text
+- The requested linear_attention/FLA streaming path is implemented and training-safe enough for smoke validation.
+- It removes the previously observed >32k first-forward FLA OOM sites:
+  - 64k old failure: fla/ops/gated_delta_rule/chunk.py:107 o = torch.empty_like(v), 512 MiB
+  - 128k old failure: fla/ops/common/chunk_delta_h.py:697 v_new = torch.empty_like(u), 1024 MiB
+- After streaming, the 48k/64k failures move to ordinary full-sequence dense activations in RMSNorm/MLP recompute.
+- Therefore further FLA chunk-size tuning is not the next bottleneck. The current HF Trainer + FSDP2 path still has a practical exact-context ceiling around 32k for Qwen3.5-4B full-model training on 8 x 24GB.
+- Getting to 64k+ now requires whole-model sequence partitioning / sequence-parallel dense blocks / true context-parallel model flow, not just FLA streaming or attention-only CP.
+- The existing local_ulysses full-attention CP wrapper is insufficient for 64k because it gathers back full sequence and still materializes full-sequence QKV/norm tensors.
+```
+
+Recommended next architectural step:
+
+```text
+1. Treat linear_stream as the validated local patch for the FLA-specific OOM.
+2. Do not spend more time tuning FLA segment_tokens for 64k; the failure moved elsewhere.
+3. For 64k+ training, design a real whole-model sequence-parallel path:
+   - shard the residual stream across sequence, not only attention queries;
+   - make RMSNorm/MLP operate on local sequence shards;
+   - for full_attention layers, use a ring/ulysses attention implementation that avoids full QKV materialization per rank;
+   - for linear_attention layers, use recurrent state handoff/prefix-scan across sequence shards rather than full replicated sequence;
+   - only all-gather when absolutely required for loss/output, ideally with chunked/checkpointed loss retained.
+```
+
+
+## Qwen3.5 long-context correctness test coverage
+
+Recent Qwen3.5 long-context work added targeted correctness tests for the sharding and streaming primitives that underpin the experimental 16k/32k training path. This is a correctness proof for the local patch/wrapper behavior, not a memory proof or a Trainer/FSDP validation; `Trainer` / FSDP internals were not touched by these tests.
+
+Test coverage:
+
+```text
+tests/test_qwen35_linear_attention_sequence_shard.py
+- validates the sequence-sharded linear-attention reference path
+- covers both a Qwen3Next surrogate and the real Qwen3.5 GatedDeltaNet sharded reference
+- in the slm-coder-qwen35 environment, the combined Qwen3.5 attention correctness tests eventually reached 16 passed
+- default environment skips qwen3_5-specific cases
+
+tests/test_qwen35_linear_attention_streaming_patch.py
+- validates production patch_qwen35_linear_attention_for_streaming
+- checks segment validation and idempotency
+- checks short-sequence fallback behavior
+- checks direct linear_attn forward/backward parity at seq=130, segment=64
+- checks full tiny Qwen3_5TextModel inputs_embeds forward/backward parity through four patched linear-attention layers
+
+tests/test_qwen35_full_attention_context_parallel.py
+- validates Qwen35LocalQueryContextParallelAttention
+- covers cp_size=1 no-wrap behavior and bad-backend rejection
+- covers two-rank CPU/Gloo layer-level parity with an explicit causal mask
+- covers seq_len=7 padding/trim behavior
+- verifies output parity on both ranks
+- verifies summed hidden-gradient and parameter-gradient parity
+- uses per-rank loss scaling by cp_world_size so distributed summed gradients match the unwrapped reference
+
+tests/test_sequence_parallel_primitives.py
+- 14 passed
+```
+
+Interpretation:
+
+```text
+- The local Qwen3.5 long-context patches now have unit-level correctness coverage for linear-attention streaming, sequence-sharded linear-attention references, full-attention local query context parallelism, and lower-level sequence-parallel primitives.
+- These tests support confidence that the patched math and distributed gradient aggregation are consistent with reference implementations on tiny controlled cases.
+- They do not prove large-context memory behavior, throughput, Trainer/FSDP integration safety, or long-run training stability. Those still require the separate smoke/probe runs recorded above.
+```

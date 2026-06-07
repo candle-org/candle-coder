@@ -147,12 +147,21 @@ class DataCollator:
             **pad_kwargs,
         )
         max_length = batch["input_ids"].shape[1]
+        padding_side = getattr(self.tokenizer, "padding_side", "right")
         label_rows = []
         for feature in features:
             label = feature["labels"]
             pad_length = max_length - label.shape[0]
+            if pad_length < 0:
+                raise ValueError(
+                    f"tokenizer.pad produced length {max_length}, shorter than label length {label.shape[0]}"
+                )
             if pad_length > 0:
-                label = torch.cat([label, torch.full((pad_length,), -100, dtype=torch.long)])
+                pad = torch.full((pad_length,), -100, dtype=torch.long)
+                if padding_side == "left":
+                    label = torch.cat([pad, label])
+                else:
+                    label = torch.cat([label, pad])
             label_rows.append(label)
         labels = torch.stack(label_rows)
         return (batch["input_ids"], batch["attention_mask"]), labels
