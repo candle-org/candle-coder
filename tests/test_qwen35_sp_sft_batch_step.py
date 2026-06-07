@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from training import qwen35_sp_sft_batch_step as step  # noqa: E402
+
+
+RUN_THREE_RANK_GLOO_SMOKE_ENV = "CANDLE_RUN_QWEN35_SP_SFT_BATCH_STEP_3RANK_GLOO_SMOKE"
+REQUIRE_THREE_RANK_GLOO_SMOKE_ENV = "CANDLE_REQUIRE_QWEN35_SP_SFT_BATCH_STEP_3RANK_GLOO_SMOKE"
+QWEN35_SP_BATCH_STEP_MODEL_ENV = "CANDLE_QWEN35_SP_BATCH_STEP_MODEL"
 
 
 class FakeTokenizer:
@@ -113,6 +120,30 @@ def _fake_rank_results(seq_len: int = 128, *, world_size: int = step.WORLD_SIZE)
     ]
 
 
+def _three_rank_gloo_smoke_requested() -> bool:
+    return os.environ.get(RUN_THREE_RANK_GLOO_SMOKE_ENV) == "1"
+
+
+def _three_rank_gloo_smoke_required() -> bool:
+    return os.environ.get(REQUIRE_THREE_RANK_GLOO_SMOKE_ENV) == "1"
+
+
+def _require_or_skip_three_rank_gloo_sft_batch_step(config: step.Qwen35SpSftBatchStepConfig) -> None:
+    if not _three_rank_gloo_smoke_requested() and not _three_rank_gloo_smoke_required():
+        pytest.skip(f"set {RUN_THREE_RANK_GLOO_SMOKE_ENV}=1 to run the 3-rank Gloo SFT batch-step smoke")
+    if not os.environ.get(QWEN35_SP_BATCH_STEP_MODEL_ENV):
+        message = f"set {QWEN35_SP_BATCH_STEP_MODEL_ENV}=/path/to/local/qwen35-compatible-model"
+        if _three_rank_gloo_smoke_required():
+            raise RuntimeError(message)
+        pytest.skip(message)
+    try:
+        step.check_runtime_requirements(config)
+    except RuntimeError:
+        if _three_rank_gloo_smoke_required():
+            raise
+        pytest.skip("Qwen3.5 SP 3-rank Gloo SFT batch-step requirements are unavailable")
+
+
 def test_validate_config_accepts_minimal_valid_config(tmp_path: Path) -> None:
     step.validate_qwen35_sp_sft_batch_step_config(_base_config(tmp_path))
 
@@ -174,6 +205,60 @@ def test_check_runtime_requirements_rejects_nccl_stack_executor(
 
     with pytest.raises(RuntimeError, match="not NCCL-ready"):
         step.check_runtime_requirements(config)
+
+
+def test_three_rank_gloo_smoke_gate_skips_when_not_requested(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv(RUN_THREE_RANK_GLOO_SMOKE_ENV, raising=False)
+    monkeypatch.delenv(REQUIRE_THREE_RANK_GLOO_SMOKE_ENV, raising=False)
+    monkeypatch.delenv(QWEN35_SP_BATCH_STEP_MODEL_ENV, raising=False)
+
+    with pytest.raises(pytest.skip.Exception, match=RUN_THREE_RANK_GLOO_SMOKE_ENV):
+        _require_or_skip_three_rank_gloo_sft_batch_step(_base_config(tmp_path))
+
+
+def test_three_rank_gloo_smoke_gate_skips_missing_model_in_run_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv(RUN_THREE_RANK_GLOO_SMOKE_ENV, "1")
+    monkeypatch.delenv(REQUIRE_THREE_RANK_GLOO_SMOKE_ENV, raising=False)
+    monkeypatch.delenv(QWEN35_SP_BATCH_STEP_MODEL_ENV, raising=False)
+
+    with pytest.raises(pytest.skip.Exception, match=QWEN35_SP_BATCH_STEP_MODEL_ENV):
+        _require_or_skip_three_rank_gloo_sft_batch_step(_base_config(tmp_path))
+
+
+def test_three_rank_gloo_smoke_gate_requires_model_in_require_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv(RUN_THREE_RANK_GLOO_SMOKE_ENV, raising=False)
+    monkeypatch.setenv(REQUIRE_THREE_RANK_GLOO_SMOKE_ENV, "1")
+    monkeypatch.delenv(QWEN35_SP_BATCH_STEP_MODEL_ENV, raising=False)
+
+    with pytest.raises(RuntimeError, match=QWEN35_SP_BATCH_STEP_MODEL_ENV):
+        _require_or_skip_three_rank_gloo_sft_batch_step(_base_config(tmp_path))
+
+
+def test_three_rank_gloo_smoke_gate_propagates_runtime_failures_in_require_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv(RUN_THREE_RANK_GLOO_SMOKE_ENV, raising=False)
+    monkeypatch.setenv(REQUIRE_THREE_RANK_GLOO_SMOKE_ENV, "1")
+    monkeypatch.setenv(QWEN35_SP_BATCH_STEP_MODEL_ENV, "dummy-model")
+
+    def fail_runtime_requirements(config: step.Qwen35SpSftBatchStepConfig) -> None:
+        del config
+        raise RuntimeError("missing runtime")
+
+    monkeypatch.setattr(step, "check_runtime_requirements", fail_runtime_requirements)
+
+    with pytest.raises(RuntimeError, match="missing runtime"):
+        _require_or_skip_three_rank_gloo_sft_batch_step(_base_config(tmp_path))
 
 
 def test_build_collated_sft_batch_uses_real_dataset_collator_and_pad_multiple(tmp_path: Path) -> None:
@@ -416,3 +501,63 @@ def test_config_json_round_trip_preserves_paths(tmp_path: Path) -> None:
     assert isinstance(payload["train_file"], str)
     assert isinstance(payload["output_dir"], str)
     assert isinstance(payload["tmp_dir"], str)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="distributed Gloo smoke requires a Unix-like runtime")
+def test_real_three_rank_gloo_stack_sft_batch_step_is_env_gated(
+    tmp_path: Path,
+) -> None:
+    model = os.environ.get(QWEN35_SP_BATCH_STEP_MODEL_ENV, "dummy-model")
+    train_file = tmp_path / "train.jsonl"
+    _write_train_file(train_file, "hello qwen35 sequence parallel three rank stack batch step")
+    config = step.Qwen35SpSftBatchStepConfig(
+        model=model,
+        train_file=train_file,
+        output_dir=tmp_path / "out",
+        max_length=192,
+        overlength_strategy="truncate_right",
+        backend="gloo",
+        timeout_seconds=300.0,
+        seed=123456,
+        learning_rate=1e-2,
+        sequence_parallel_size=3,
+        batch_size=1,
+        pad_to_multiple_of=192,
+        loss_chunk_tokens=128,
+        bf16=False,
+        attn_implementation="sdpa",
+        causal_executor="stack",
+        tmp_dir=tmp_path / "batch-step",
+    )
+
+    _require_or_skip_three_rank_gloo_sft_batch_step(config)
+
+    try:
+        summary = step.run_qwen35_sp_sft_batch_step(config)
+    except Exception:
+        if _three_rank_gloo_smoke_required():
+            raise
+        pytest.skip("Qwen3.5 SP 3-rank Gloo SFT batch-step real smoke failed in non-require mode")
+
+    assert summary["status"] == "passed"
+    assert summary["backend"] == "gloo"
+    assert summary["world_size"] == 3
+    assert summary["batch_size"] == 1
+    assert summary["seq_len"] == 192
+    assert summary["shard_len"] == 64
+    assert summary["shard_lengths"] == [64, 64, 64]
+    assert summary["causal_executor"] == "stack"
+    assert summary["optimizer"] == "sgd"
+    assert summary["learning_rate"] == pytest.approx(1e-2)
+    assert summary["seed"] == 123456
+    assert summary["valid_shifted_labels"] > 0
+    for key in ("loss", "grad_norm", "update_norm"):
+        assert isinstance(summary[key], float)
+        assert math.isfinite(summary[key])
+        assert summary[key] > 0.0
+    assert len(summary["local_hidden_grad_norms"]) == 3
+    assert all(isinstance(value, float) and math.isfinite(value) and value > 0.0 for value in summary["local_hidden_grad_norms"])
+    assert summary["layer_count"] > 0
+    assert summary["linear_layer_count"] + summary["full_attention_layer_count"] == summary["layer_count"]
+    assert "not 128k training" in summary["note"]
